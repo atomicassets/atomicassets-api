@@ -1,7 +1,7 @@
 import {Gauge, Registry} from 'prom-client';
 import type {Pool} from 'pg';
 import ConnectionManager from '../connections/manager';
-import logger from '../utils/winston';
+import logger from '../utils/logger';
 
 interface IMetrics {
     psql_connection?: Gauge<any>,
