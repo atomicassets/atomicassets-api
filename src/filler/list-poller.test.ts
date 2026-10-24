@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import ListPoller from './list-poller';
 import type PostgresConnection from '../connections/postgres';
@@ -77,7 +76,7 @@ describe('list ID cache', () => {
     it('retries a failed insert', async () => {
         const {sync, select, insert} = setup();
         insert.rejects(new Error('insert failed'));
-        await expect(sync()).to.be.rejectedWith('insert failed');
+        await expect(sync()).rejects.toThrow('insert failed');
         insert.resolves({id: 42});
         await sync();
         expect(select.callCount).to.equal(2);

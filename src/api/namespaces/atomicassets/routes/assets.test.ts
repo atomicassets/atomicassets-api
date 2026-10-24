@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { describe, expect, it } from 'vitest';
 import sinon from 'sinon';
 import express from 'express';
 import supertest from 'supertest';

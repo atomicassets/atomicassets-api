@@ -1,4 +1,4 @@
-import {expect} from 'chai';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import express from 'express';
 import supertest from 'supertest';
 import sinon from 'sinon';
@@ -56,7 +56,7 @@ describe('WebServer request parsers', () => {
     let server: HTTPServer;
     let app: express.Application;
 
-    before(() => {
+    beforeAll(() => {
         const connection = {
             database: {createPool: () => ({})},
             redis: {ioRedis: {}},
@@ -70,7 +70,7 @@ describe('WebServer request parsers', () => {
         app.post('/body-size', (req, res) => res.json({bytes: Buffer.byteLength(req.body.value)}));
     });
 
-    after(() => {
+    afterAll(() => {
         server.socket.io.close();
     });
 

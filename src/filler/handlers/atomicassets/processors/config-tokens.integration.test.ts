@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {Client} from 'pg';
 import AtomicAssetsHandler from '../index';
 import DataProcessor, {ProcessingState} from '../../../processor';
@@ -13,8 +12,8 @@ const token = (symbol: string): {sym: string; contract: string} => ({sym: `4,${s
 
 describe('configProcessor supported tokens on PostgreSQL', () => {
     let client: Client;
-    before(async () => {client = createProcessorTestContext().client; await client.connect();});
-    after(async () => {await client.end();});
+    beforeAll(async () => {client = createProcessorTestContext().client; await client.connect();});
+    afterAll(async () => {await client.end();});
     beforeEach(async () => {await client.query('BEGIN');});
     afterEach(async () => {await client.query('ROLLBACK');});
 

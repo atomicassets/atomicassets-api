@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Client } from 'pg';
 import {
     createBlock,
@@ -56,13 +55,13 @@ describe('configProcessor v2 legacy bundle marker', () => {
     let db: ContractDBTransaction;
     let destroyProcessor: () => any;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 
@@ -277,13 +276,13 @@ describe('configProcessor supported_tokens contract updates', () => {
     let db: ContractDBTransaction;
     let destroyProcessor: () => any;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 
@@ -497,13 +496,13 @@ describe('configProcessor supported_symbol_pairs reconciliation', () => {
     let db: ContractDBTransaction;
     let destroyProcessor: () => any;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 

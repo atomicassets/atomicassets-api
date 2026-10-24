@@ -1,4 +1,4 @@
-import {expect} from 'chai';
+import { describe, expect, it } from 'vitest';
 import {EventEmitter} from 'events';
 import express from 'express';
 import sinon from 'sinon';
