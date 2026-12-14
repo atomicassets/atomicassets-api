@@ -138,12 +138,14 @@ export async function buildAssetQueryCondition(
     await buildAssetFilter(values, query, {assetTable: options.assetTable, templateTable: options.templateTable});
     await buildGreylistFilter(values, query, {collectionName: options.assetTable + '.collection_name'});
 
-    if (args.template_blacklist.length) {
+    if (args.template_blacklist.includes('null')) {
+        query.notManyOrNull(options.assetTable + '.template_id', args.template_blacklist);
+    } else if (args.template_blacklist.length) {
         query.notMany(`COALESCE(${options.assetTable}.template_id, 9223372036854775807)`, args.template_blacklist);
     }
 
     if (args.template_whitelist.length) {
-        query.equalMany(options.assetTable + '.template_id', args.template_whitelist);
+        query.equalManyOrNull(options.assetTable + '.template_id', args.template_whitelist);
     }
 }
 
@@ -187,8 +189,19 @@ async function getFastAssetsCount(values: RequestValues, ctx: AtomicAssetsContex
     });
 
     // Aggregate zero represents a NULL template, which must not match a
-    // numeric zero ID. Check expanded lists, including alternate zero spellings.
-    if ([...args.template_id, ...args.template_whitelist].some(id => /^-?0+$/.test(id))) {
+    // numeric zero ID. The id filters return the canonical decimal, so every
+    // spelling of zero in the expanded lists arrives as '0'.
+    if ([...args.template_id, ...args.template_whitelist].includes('0')) {
+        return null;
+    }
+
+    // The aggregate stores a NULL template as zero, which a list cannot mix
+    // with template IDs. Only a lone 'null' template_id has a mapping below.
+    const nullTemplateLists = [args.template_whitelist, args.template_blacklist];
+    if (args.template_id.length > 1) {
+        nullTemplateLists.push(args.template_id);
+    }
+    if (nullTemplateLists.some(list => list.includes('null'))) {
         return null;
     }
 

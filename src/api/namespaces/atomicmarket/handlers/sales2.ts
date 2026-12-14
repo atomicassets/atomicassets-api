@@ -196,7 +196,9 @@ async function buildSaleFilterV2(search: SalesSearchOptions): Promise<void> {
     }
 
     if (args.template_blacklist.length) {
-        const ignore = args.template_blacklist.map((t: number) => `t${t}`);
+        // 'null' drops the listings with the no-template flag, which a listing
+        // carries when none of its assets has a template.
+        const ignore = args.template_blacklist.map((t: string) => t === 'null' ? `f${SALE_FILTER_FLAG_NO_TEMPLATE}` : `t${t}`);
         query.addCondition(`NOT(listing.filter && ${query.addVariable(ignore)}::TEXT[])`);
     }
 
@@ -252,7 +254,7 @@ async function buildAssetFilterV2(search: SalesSearchOptions): Promise<void> {
     const {values, query} = search;
 
     const args = await filterQueryArgs(values, {
-        asset_id: {type: 'list[id]'},
+        asset_id: {type: 'list[bigint]'},
     });
 
     if (args.asset_id.length) {
@@ -387,11 +389,13 @@ async function buildMainFilterV2(search: SalesSearchOptions): Promise<void> {
     await addIncArrayFilter('seller', true);
     await addIncArrayFilter('buyer', true);
 
-    const templateIds = [];
-    if (args.template_id.find((s: string) => s.toLowerCase() === 'null')) {
+    // 'null' matches the listings with the no-template flag, which a listing
+    // carries when none of its assets has a template.
+    const templateIdValues: string[] = [...new Set<string>(args.template_id)];
+    const noTemplate = templateIdValues.includes('null');
+    const templateIds = templateIdValues.filter(id => id !== 'null');
+    if (noTemplate && !templateIds.length) {
         inc.flags.push(SALE_FILTER_FLAG_NO_TEMPLATE);
-    } else {
-        templateIds.push(...args.template_id);
     }
 
     const schemaNames = [...args.schema_name];
@@ -401,6 +405,21 @@ async function buildMainFilterV2(search: SalesSearchOptions): Promise<void> {
         // The GIN trgm index on each sales_filters partition handles this efficiently.
         // Collection/schema filters remain on the main query via their own addIncArrayFilter calls.
         query.addCondition(`listing.asset_names %> ${query.addVariable(args.search)}`);
+    } else if (noTemplate && templateIds.length) {
+        // A list of ids and 'null' matches the tokens of the found templates
+        // or the no-template flag. Both live in listing.filter, so without a
+        // search this is one `&&` condition on its GIN index. The collection
+        // and schema filters stay, because they must also hold for the
+        // listings with no template.
+        const foundTemplateIds = await getTemplateIDs(args.search, search, collectionNames, schemaNames, templateIds);
+        const noTemplateFlag = query.addVariable([SALE_FILTER_FLAG_NO_TEMPLATE]);
+        if (args.search?.length) {
+            query.addCondition(`(listing.filter && create_atomicmarket_sales_filter(template_ids := ${query.addVariable(foundTemplateIds)})`
+                + ` OR (listing.filter @> create_atomicmarket_sales_filter(flags := ${noTemplateFlag}) AND listing.asset_names %> ${query.addVariable(args.search)}))`);
+        } else {
+            query.addCondition(`(listing.filter && create_atomicmarket_sales_filter(template_ids := ${query.addVariable(foundTemplateIds)}, flags := ${noTemplateFlag}))`);
+        }
+        search.hasMainGinFilter = true;
     } else if (args.search?.length || templateIds.length) {
         // Template lookup path: for explicit template_id params or combined search+template
         await addIncArrayFilter('template_id', true, await getTemplateIDs(args.search, search, collectionNames, schemaNames, templateIds));

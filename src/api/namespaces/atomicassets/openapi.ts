@@ -312,7 +312,7 @@ export const baseAssetFilterParameters = [
     {
         name: 'template_id',
         in: 'query',
-        description: 'Filter by template id',
+        description: 'Filter by template id, `null` for assets with no template (except on /v1/prices/templates)',
         required: false,
         schema: {type: 'integer'}
     },
@@ -485,7 +485,7 @@ export const completeAssetFilterParameters = [
     {
         name: 'template_whitelist',
         in: 'query',
-        description: 'Filter for multiple template ids split by ","',
+        description: 'Filter for multiple template ids split by ",", `null` for assets with no template',
         required: false,
         schema: {
             type: 'string'
@@ -494,7 +494,7 @@ export const completeAssetFilterParameters = [
     {
         name: 'template_blacklist',
         in: 'query',
-        description: 'Dont include specific template ids split by ","',
+        description: 'Dont include specific template ids split by ",", `null` to drop assets with no template',
         required: false,
         schema: {
             type: 'string'

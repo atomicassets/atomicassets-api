@@ -16,7 +16,7 @@ export async function getPricesAction(params: RequestValues, ctx: AtomicMarketCo
         collection_name: {type: 'list[name]'},
         template_id: {type: 'list[id]'},
         schema_name: {type: 'list[name]'},
-        asset_id: {type: 'list[id]'},
+        asset_id: {type: 'list[bigint]'},
         symbol: {type: 'string', min: 1}
     });
 
@@ -40,11 +40,7 @@ export async function getPricesAction(params: RequestValues, ctx: AtomicMarketCo
     }
 
     if (args.template_id.length) {
-        if ((args.template_id.length === 1) && (args.template_id[0] === 'null')) {
-            query.isNull('price.template_id');
-        } else {
-            query.equalMany('price.template_id', args.template_id);
-        }
+        query.equalManyOrNull('price.template_id', args.template_id);
     }
 
     if (args.asset_id.length) {
@@ -143,7 +139,7 @@ export async function getPricesSalesDaysAction(params: RequestValues, ctx: Atomi
         collection_name: {type: 'list[name]'},
         template_id: {type: 'list[id]'},
         schema_name: {type: 'list[name]'},
-        asset_id: {type: 'list[id]'},
+        asset_id: {type: 'list[bigint]'},
         symbol: {type: 'string', min: 1},
         after: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER},
         before: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER}
@@ -171,11 +167,7 @@ export async function getPricesSalesDaysAction(params: RequestValues, ctx: Atomi
     }
 
     if (args.template_id.length) {
-        if ((args.template_id.length === 1) && (args.template_id[0] === 'null')) {
-            query.isNull('price.template_id');
-        } else {
-            query.equalMany('price.template_id', args.template_id);
-        }
+        query.equalManyOrNull('price.template_id', args.template_id);
     }
 
     if (args.asset_id.length) {
@@ -215,7 +207,7 @@ export async function getPricesTemplatesAction(params: RequestValues, ctx: Atomi
     const maxLimit = ctx.coreArgs.limits?.prices_templates || 1000;
     const args = await filterQueryArgs(params, {
         collection_name: {type: 'list[name]'},
-        template_id: {type: 'list[id]'},
+        template_id: {type: 'list[bigint]'},
         schema_name: {type: 'list[name]'},
         symbol: {type: 'string', min: 1},
 

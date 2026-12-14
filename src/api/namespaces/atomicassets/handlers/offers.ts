@@ -20,7 +20,7 @@ export async function getRawOffersAction(params: RequestValues, ctx: AtomicAsset
         memo: {type: 'string', min: 1},
         match_memo: {type: 'string', min: 1},
 
-        asset_id: {type: 'list[id]'},
+        asset_id: {type: 'list[bigint]'},
 
         recipient_asset_blacklist: {type: 'list[name]'},
         recipient_asset_whitelist: {type: 'list[name]'},

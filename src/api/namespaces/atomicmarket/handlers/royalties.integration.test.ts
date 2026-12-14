@@ -162,6 +162,15 @@ describe('AtomicMarket Royalties API', () => {
                 .to.deep.equal([payout.log_global_sequence]);
         });
 
+        txit('filters by an asset_id list with null', async () => {
+            const payout = await client.createRoyaltyPayout({ asset_id: 123 });
+            const noAsset = await client.createRoyaltyPayout({ asset_id: null });
+            await client.createRoyaltyPayout({ asset_id: 456 });
+
+            expect(await getPayoutSequences({ asset_id: '123,null' }))
+                .to.have.members([payout.log_global_sequence, noAsset.log_global_sequence]);
+        });
+
         txit('filters by symbol', async () => {
             await client.createToken({ token_symbol: 'OTHER' });
 

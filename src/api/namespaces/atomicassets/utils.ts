@@ -147,7 +147,7 @@ export function buildDataConditions(values: FilterValues, query: QueryBuilder, o
 }
 
 const assetFilters: FiltersDefinition = {
-    asset_id: {type: 'list[id]'},
+    asset_id: {type: 'list[bigint]'},
     owner: {type: 'list[name]'},
     burned: {type: 'bool'},
     template_id: {type: 'list[id]'},
@@ -181,11 +181,7 @@ export async function buildAssetFilter(
     }
 
     if (args.template_id.length) {
-        if ((args.template_id.length === 1) && (args.template_id[0] === 'null')) {
-            query.isNull(options.assetTable + '.template_id');
-        } else {
-            query.equalMany(options.assetTable + '.template_id', args.template_id);
-        }
+        query.equalManyOrNull(options.assetTable + '.template_id', args.template_id);
     }
 
     if (args.collection_name.length) {

@@ -72,40 +72,39 @@ async function validateInt(values: string[], filter: FilterDefinition): Promise<
 }
 addValidationType('int', validateInt);
 
+const BIGINT_MIN = -(2n ** 63n);
+const BIGINT_MAX = 2n ** 63n - 1n;
+
+// The canonical decimal string of an integer inside the signed 64-bit range,
+// which the database accepts for a bigint parameter. Throws for any other value.
+function toCanonicalBigint(value: string): string {
+    if (!isWeakInt(value)) {
+        throw new Error();
+    }
+
+    const n = BigInt(value);
+    if (n < BIGINT_MIN || n > BIGINT_MAX) {
+        throw new Error();
+    }
+
+    return n.toString();
+}
+
+// An id of a bigint column, or 'null'. 'null' stands for a row with no id.
+// Each caller gives it a meaning, through QueryBuilder.equalManyOrNull,
+// QueryBuilder.notManyOrNull, or a filter flag token, and never binds it.
+// Any other value comes back as its canonical decimal string, such as 7
+// for 007.
 export async function validateId(values: string[]): Promise<string[]> {
-    return values.map(value => {
-        if (value.toLowerCase() === 'null') {
-            return 'null';
-        }
-
-        if (!isWeakInt(value)) {
-            throw new Error();
-        }
-
-        return value;
-    });
+    return values.map(value => value.toLowerCase() === 'null' ? 'null' : toCanonicalBigint(value));
 }
 addValidationType('id', validateId);
 
-// A value bound to a Postgres bigint column. Unlike 'id' it refuses 'null'
-// and integers outside the signed 64-bit range, which the database rejects.
+// A value bound to a Postgres bigint column. Unlike 'id' it refuses 'null'.
 // It returns the canonical decimal string, because the logs routes also
 // write the value into a JSON document, where '007' or '-0' is invalid.
-const BIGINT_MIN = -(2n ** 63n);
-const BIGINT_MAX = 2n ** 63n - 1n;
 export async function validateBigint(values: string[]): Promise<string[]> {
-    return values.map(value => {
-        if (!isWeakInt(value)) {
-            throw new Error();
-        }
-
-        const n = BigInt(value);
-        if (n < BIGINT_MIN || n > BIGINT_MAX) {
-            throw new Error();
-        }
-
-        return n.toString();
-    });
+    return values.map(toCanonicalBigint);
 }
 addValidationType('bigint', validateBigint);
 
