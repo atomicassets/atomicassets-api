@@ -177,6 +177,47 @@ describe('AtomicAssets Assets API', () => {
                 .to.deep.equal([asset_id]);
         });
 
+        context('with null in a template filter', () => {
+            async function createAssets(): Promise<{withTemplate: string, otherTemplate: string, noTemplate: string, templateId: string}> {
+                const {template_id: templateId} = await client.createTemplate();
+                const {asset_id: withTemplate} = await client.createAsset({template_id: templateId});
+                const {asset_id: otherTemplate} = await client.createAsset({
+                    template_id: (await client.createTemplate()).template_id,
+                });
+                const {asset_id: noTemplate} = await client.createAsset();
+
+                return {withTemplate, otherTemplate, noTemplate, templateId};
+            }
+
+            txit('matches the template or no template for template_id=<id>,null', async () => {
+                const {withTemplate, noTemplate, templateId} = await createAssets();
+
+                expect(await getAssetIds({template_id: `${templateId},null`}))
+                    .to.have.members([withTemplate, noTemplate]);
+            });
+
+            txit('matches only assets with no template for template_whitelist=null', async () => {
+                const {noTemplate} = await createAssets();
+
+                expect(await getAssetIds({template_whitelist: 'null'}))
+                    .to.deep.equal([noTemplate]);
+            });
+
+            txit('drops assets with no template for template_blacklist=null', async () => {
+                const {withTemplate, otherTemplate} = await createAssets();
+
+                expect(await getAssetIds({template_blacklist: 'null'}))
+                    .to.have.members([withTemplate, otherTemplate]);
+            });
+
+            txit('drops the template and no template for template_blacklist=<id>,null', async () => {
+                const {otherTemplate, templateId} = await createAssets();
+
+                expect(await getAssetIds({template_blacklist: `${templateId},null`}))
+                    .to.deep.equal([otherTemplate]);
+            });
+        });
+
         txit('filters by asset_id', async () => {
             await client.createAsset();
 

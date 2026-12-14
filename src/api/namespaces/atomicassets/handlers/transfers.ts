@@ -13,7 +13,7 @@ export async function getRawTransfersAction(params: RequestValues, ctx: AtomicAs
         sort: {type: 'string', allowedValues: ['created'], default: 'created'},
         order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'desc'},
 
-        asset_id: {type: 'list[id]'},
+        asset_id: {type: 'list[bigint]'},
 
         collection_blacklist: {type: 'list[name]'},
         collection_whitelist: {type: 'list[name]'},

@@ -294,21 +294,32 @@ describe('filterQueryArgs', () => {
     describe('id type', () => {
 
         it('allows valid id values', async () => {
-            for (const value of ['123', 'null', '99999999999999999999999999999999999999999999999999999999999999999999999999']) {
+            for (const value of ['123', 'null', '9223372036854775807', '-9223372036854775808']) {
                 const {a} = await filterQueryArgs({a: value}, {a: {type: 'id'}});
                 expect(a).to.deep.equal(value);
             }
         });
 
         it('allows valid array name values', async () => {
-            for (const value of ['123,null,99999999999999999999999999999999999999999999999999999999999999999999999999']) {
+            for (const value of ['123,null,9223372036854775807']) {
                 const {a} = await filterQueryArgs({a: value}, {a: {type: 'id[]'}});
                 expect(a).to.deep.equal(value.split(','));
             }
         });
 
+        it('returns the canonical decimal string for a non-null id', async () => {
+            const cases: [string, string][] = [['007', '7'], ['-0', '0'], ['NULL', 'null']];
+            for (const [value, expected] of cases) {
+                const {a} = await filterQueryArgs({a: value}, {a: {type: 'id'}});
+                expect(a).to.equal(expected);
+            }
+        });
+
         it('throws errors for invalid id values', async () => {
-            for (const value of ['1e9', 'a']) {
+            for (const value of [
+                '1e9', 'a', '9223372036854775808', '-9223372036854775809',
+                '99999999999999999999999999999999999999999999999999999999999999999999999999',
+            ]) {
                 try {
                     await filterQueryArgs({a: value}, {a: {type: 'id'}});
                     expect.fail();

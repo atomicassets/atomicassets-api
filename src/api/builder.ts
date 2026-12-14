@@ -50,17 +50,62 @@ export default class QueryBuilder {
             throw new Error('equalMany only accepts arrays as value');
         }
 
+        this.conditions.push(this.equalManyCondition(column, values));
+
+        return this;
+    }
+
+    private equalManyCondition(column: string, values: any[]): string {
         if (values.length === 1) {
-            return this.equal(column, values[0]);
+            return column + ' = ' + this.addVariable(values[0]);
         }
 
         if (values.length > 10) {
-            this.conditions.push(`EXISTS (SELECT FROM UNNEST(${this.addVariable(values)}::${isWeakIntArray(values) ? 'BIGINT' : 'TEXT'}[]) u(c) WHERE u.c = ${column})`);
-        } else {
-            this.conditions.push(`${column} = ANY(${this.addVariable(values)})`);
+            return `EXISTS (SELECT FROM UNNEST(${this.addVariable(values)}::${isWeakIntArray(values) ? 'BIGINT' : 'TEXT'}[]) u(c) WHERE u.c = ${column})`;
         }
 
+        return `${column} = ANY(${this.addVariable(values)})`;
+    }
+
+    /**
+     * Values of an 'id' filter on a column that can hold null, where 'null'
+     * stands for a row with no id. Matches the rows with one of the ids or,
+     * when the list holds 'null', with no id. The string 'null' is never bound.
+     */
+    equalManyOrNull(column: string, values: string[]): QueryBuilder {
+        const ids = values.filter(value => value !== 'null');
+
+        if (ids.length === values.length) {
+            return this.equalMany(column, values);
+        }
+
+        if (!ids.length) {
+            return this.isNull(column);
+        }
+
+        this.conditions.push(`(${this.equalManyCondition(column, ids)} OR ${column} IS NULL)`);
+
         return this;
+    }
+
+    /**
+     * The blacklist form of equalManyOrNull. With 'null' in the list it also
+     * drops the rows with no id. Without it, it is notMany.
+     */
+    notManyOrNull(column: string, values: string[], includeNull: boolean = false): QueryBuilder {
+        const ids = values.filter(value => value !== 'null');
+
+        if (ids.length === values.length) {
+            return this.notMany(column, values, includeNull);
+        }
+
+        // The NOT EXISTS form of a long list keeps a null column, so the
+        // IS NOT NULL condition is needed for every list length.
+        if (ids.length) {
+            this.notMany(column, ids);
+        }
+
+        return this.notNull(column);
     }
 
     notMany(column: string, values: any[], includeNull: boolean = false): QueryBuilder {

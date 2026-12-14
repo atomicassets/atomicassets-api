@@ -259,7 +259,7 @@ export async function buildSaleFilter(values: FilterValues, query: QueryBuilder)
         assetQuery.addCondition('offer_asset.offer_id = listing.offer_id AND offer_asset.contract = listing.assets_contract');
 
         if (args.template_blacklist.length) {
-            assetQuery.notMany('"asset"."template_id"', args.template_blacklist, true);
+            assetQuery.notManyOrNull('"asset"."template_id"', args.template_blacklist, true);
         }
 
 
@@ -382,7 +382,7 @@ export async function buildAuctionFilter(values: FilterValues, query: QueryBuild
         }
 
         if (args.template_blacklist.length) {
-            assetQuery.notMany('"asset"."template_id"', args.template_blacklist, true);
+            assetQuery.notManyOrNull('"asset"."template_id"', args.template_blacklist, true);
         }
 
         await buildAssetFilter(values, assetQuery, {
@@ -637,7 +637,7 @@ export async function buildTemplateBuyofferFilter(values: FilterValues, query: Q
         min_price: {type: 'float', min: 0},
         max_price: {type: 'float', min: 0},
 
-        template_id: {type: 'list[id]'},
+        template_id: {type: 'list[bigint]'},
     });
 
     await buildListingFilter(values, query, TEMPLATE_BUYOFFER_ASSETS_MINT_SOURCE);

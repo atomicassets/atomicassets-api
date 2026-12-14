@@ -311,7 +311,7 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
 
         collection_name: {type: 'list[name]'},
         schema_name: {type: 'list[name]'},
-        template_id: {type: 'list[id]'},
+        template_id: {type: 'list[bigint]'},
 
         hide_unlisted_templates: {type: 'bool', default: false},
         include_deleted: {type: 'bool', default: false},

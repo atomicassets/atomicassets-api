@@ -1027,6 +1027,71 @@ describe('AtomicMarket Sales API', () => {
                 expect((await getSalesIds({ template_blacklist: `${excludedTemplate.template_id}` })).sort())
                     .to.deep.equal([sale_id1, sale_id2].sort());
             });
+
+            txit('drops only the sales where no asset has a template for null', async () => {
+                const { template_id } = await client.createTemplate();
+                const { sale_id: bundle, offer_id } = await client.createFullSale({}, { template_id });
+                await client.createOfferAsset({ offer_id, index: 2 });
+
+                await client.createFullSale();
+
+                expect(await getSalesIds({ template_blacklist: 'null' }))
+                    .to.deep.equal([bundle]);
+            });
+        });
+
+        context('with null in a template_id list', () => {
+            txit('matches the template by name and the sales with no template by asset name with a search', async () => {
+                const { template_id } = await client.createTemplate({ immutable_data: JSON.stringify({ name: 'aTEST' }) });
+                const { sale_id: withTemplate } = await client.createFullSale({}, { template_id });
+
+                const { sale_id: noTemplateMatch } = await client.createFullSale({}, {
+                    immutable_data: JSON.stringify({ name: 'bTEST' }),
+                });
+
+                await client.createFullSale({}, {
+                    immutable_data: JSON.stringify({ name: 'other' }),
+                });
+
+                expect((await getSalesIds({ template_id: `${template_id},null`, search: 'test' })).sort())
+                    .to.deep.equal([withTemplate, noTemplateMatch].sort());
+            });
+
+            txit('matches the sales with one of the templates or with no template', async () => {
+                const { template_id } = await client.createTemplate();
+                const { sale_id: withTemplate } = await client.createFullSale({}, { template_id });
+
+                await client.createFullSale({}, {
+                    template_id: (await client.createTemplate()).template_id,
+                });
+
+                const { sale_id: noTemplate } = await client.createFullSale();
+
+                expect((await getSalesIds({ template_id: `${template_id},null` })).sort())
+                    .to.deep.equal([withTemplate, noTemplate].sort());
+            });
+
+            txit('keeps the collection filter for the sales with no template', async () => {
+                const { template_id, collection_name } = await client.createTemplate();
+                const { sale_id: withTemplate } = await client.createFullSale({ collection_name }, { template_id });
+                const { sale_id: noTemplate } = await client.createFullSale({ collection_name });
+
+                await client.createFullSale();
+
+                expect((await getSalesIds({ template_id: `${template_id},null`, collection_name })).sort())
+                    .to.deep.equal([withTemplate, noTemplate].sort());
+            });
+
+            txit('matches the sales with no template for null,null', async () => {
+                await client.createFullSale({}, {
+                    template_id: (await client.createTemplate()).template_id,
+                });
+
+                const { sale_id } = await client.createFullSale();
+
+                expect(await getSalesIds({ template_id: 'null,null' }))
+                    .to.deep.equal([sale_id]);
+            });
         });
     });
 

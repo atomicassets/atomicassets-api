@@ -71,7 +71,7 @@ export async function getRoyaltyConfigAction(params: RequestValues, ctx: AtomicM
 export async function getRoyaltyTemplateRulesAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.royalties || 100;
     const args = await filterQueryArgs(params, {
-        template_id: { type: 'list[id]' },
+        template_id: { type: 'list[bigint]' },
 
         page: { type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1 },
         limit: { type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100) },
@@ -175,7 +175,7 @@ export async function getRoyaltyPayoutsAction(params: RequestValues, ctx: Atomic
     }
 
     if (args.asset_id.length) {
-        query.equalMany('payout.asset_id', args.asset_id);
+        query.equalManyOrNull('payout.asset_id', args.asset_id);
     }
 
     if (args.symbol) {
@@ -187,7 +187,7 @@ export async function getRoyaltyPayoutsAction(params: RequestValues, ctx: Atomic
     }
 
     if (args.listing_id) {
-        query.equal('payout.listing_id', args.listing_id);
+        query.equalManyOrNull('payout.listing_id', [args.listing_id]);
     }
 
     if (args.category.length) {
