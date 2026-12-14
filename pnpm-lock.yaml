@@ -43,10 +43,10 @@ importers:
         version: 5.2.1(supports-color@8.1.1)
       express-rate-limit:
         specifier: ^8.7.6
-        version: 8.7.6(express@5.2.1(supports-color@8.1.1))
+        version: 8.7.6(express@5.2.1(supports-color@8.1.1))(supports-color@8.1.1)
       iovalkey:
-        specifier: ^0.3.3
-        version: 0.3.3(supports-color@8.1.1)
+        specifier: ^0.4.0
+        version: 0.4.0
       moize:
         specifier: ^6.1.1
         version: 6.1.7
@@ -64,7 +64,7 @@ importers:
         version: 2.0.8
       rate-limit-redis:
         specifier: ^5.0.0
-        version: 5.0.0(express-rate-limit@8.7.6(express@5.2.1(supports-color@8.1.1)))
+        version: 5.0.0(express-rate-limit@8.7.6(express@5.2.1(supports-color@8.1.1))(supports-color@8.1.1))
       socket.io:
         specifier: ^4.8.3
         version: 4.8.3(supports-color@8.1.1)
@@ -1794,8 +1794,8 @@ packages:
   inspect-with-kind@1.0.5:
     resolution: {integrity: sha512-MAQUJuIo7Xqk8EVNP+6d3CKq9c80hi4tjIbIAT6lmGW9W6WzlHiu9PS8uSuUYU+Do+j1baiFp3H25XEVxDIG2g==}
 
-  iovalkey@0.3.3:
-    resolution: {integrity: sha512-4rTJX6Q5wTYEvxboXi8DsEiUo+OvqJGtLYOSGm37KpdRXsG5XJjbVtYKGJpPSWP+QT7rWscA4vsrdmzbEbenpw==}
+  iovalkey@0.4.0:
+    resolution: {integrity: sha512-OSUKxJ+s44CLdUTaicX4+pVrBN/zHKIYwr2oKhRDuczr19FwcSCXEZHzcMUYWZNh1mNSCV9bNJHW/T6cHVm9Aw==}
     engines: {node: '>=18.12.0'}
 
   ip-address@10.5.0:
@@ -4023,7 +4023,7 @@ snapshots:
       strip-final-newline: 4.0.0
       yoctocolors: 2.1.2
 
-  express-rate-limit@8.7.6(express@5.2.1(supports-color@8.1.1)):
+  express-rate-limit@8.7.6(express@5.2.1(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
       express: 5.2.1(supports-color@8.1.1)
@@ -4321,7 +4321,7 @@ snapshots:
     dependencies:
       kind-of: 6.0.3
 
-  iovalkey@0.3.3(supports-color@8.1.1):
+  iovalkey@0.4.0:
     dependencies:
       '@iovalkey/commands': 0.1.0
       cluster-key-slot: 1.1.2
@@ -4776,9 +4776,9 @@ snapshots:
 
   range-parser@1.2.1: {}
 
-  rate-limit-redis@5.0.0(express-rate-limit@8.7.6(express@5.2.1(supports-color@8.1.1))):
+  rate-limit-redis@5.0.0(express-rate-limit@8.7.6(express@5.2.1(supports-color@8.1.1))(supports-color@8.1.1)):
     dependencies:
-      express-rate-limit: 8.7.6(express@5.2.1(supports-color@8.1.1))
+      express-rate-limit: 8.7.6(express@5.2.1(supports-color@8.1.1))(supports-color@8.1.1)
 
   raw-body@3.0.2:
     dependencies:
