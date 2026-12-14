@@ -10,6 +10,14 @@ allowBuilds:
 
 overrides:
   serialize-javascript: ^7.0.5
+  # Development tools only. mocha, c8 (through test-exclude) and @swc/cli still
+  # declare glob 13 and minimatch 9 or 10, and every release of those lines is
+  # inside the ranges of GHSA-qxr8-q827-836c, GHSA-c859-jr93-m5j4 and
+  # GHSA-g3hv-75wg-m249. They use only the public glob and minimatch calls that
+  # glob 14 and minimatch 11 keep. Drop these entries once those parents
+  # declare the patched majors.
+  'glob@<14.0.6': ^14.0.6
+  'minimatch@<11.0.8': ^11.0.8
 
 # The release-age gate exists to keep a freshly published third-party package
 # out of the lockfile before anyone has had a chance to notice it is hostile.
