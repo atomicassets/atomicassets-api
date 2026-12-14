@@ -7,7 +7,8 @@ type FilterType = 'string' | 'string[]' | 'list[string]'
     | 'float' | 'float[]'
     | 'bool' | 'bool[]'
     | 'name' | 'name[]' | 'list[name]'
-    | 'id' | 'id[]' | 'list[id]';
+    | 'id' | 'id[]' | 'list[id]'
+    | 'bigint' | 'list[bigint]';
 
 export type FilterDefinition = {
     type: FilterType,
@@ -85,6 +86,28 @@ export async function validateId(values: string[]): Promise<string[]> {
     });
 }
 addValidationType('id', validateId);
+
+// A value bound to a Postgres bigint column. Unlike 'id' it refuses 'null'
+// and integers outside the signed 64-bit range, which the database rejects.
+// It returns the canonical decimal string, because the logs routes also
+// write the value into a JSON document, where '007' or '-0' is invalid.
+const BIGINT_MIN = -(2n ** 63n);
+const BIGINT_MAX = 2n ** 63n - 1n;
+export async function validateBigint(values: string[]): Promise<string[]> {
+    return values.map(value => {
+        if (!isWeakInt(value)) {
+            throw new Error();
+        }
+
+        const n = BigInt(value);
+        if (n < BIGINT_MIN || n > BIGINT_MAX) {
+            throw new Error();
+        }
+
+        return n.toString();
+    });
+}
+addValidationType('bigint', validateBigint);
 
 async function validateFloat(values: string[], filter: FilterDefinition): Promise<number[]> {
     return values.map(value => {

@@ -16,7 +16,7 @@ export async function getRawOffersAction(params: RequestValues, ctx: AtomicAsset
         account: {type: 'list[name]'},
         sender: {type: 'list[name]'},
         recipient: {type: 'list[name]'},
-        state: {type: 'string', min: 1},
+        state: {type: 'int[]', min: -32768, max: 32767},
         memo: {type: 'string', min: 1},
         match_memo: {type: 'string', min: 1},
 
@@ -56,8 +56,8 @@ export async function getRawOffersAction(params: RequestValues, ctx: AtomicAsset
         query.equalMany('recipient', args.recipient);
     }
 
-    if (args.state) {
-        query.equalMany('state', args.state.split(','));
+    if (args.state.length) {
+        query.equalMany('state', args.state);
     }
 
     if (args.memo) {
@@ -223,7 +223,7 @@ export async function getOffersCountAction(params: RequestValues, ctx: AtomicAss
 export async function getOfferLogsCountAction(params: RequestValues, ctx: AtomicAssetsContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.logs || 100;
     const args = await filterQueryArgs({...ctx.pathParams, ...params}, {
-        offer_id: {type: 'id'},
+        offer_id: {type: 'bigint'},
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100)},
         order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'asc'},

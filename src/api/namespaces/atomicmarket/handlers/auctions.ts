@@ -115,7 +115,7 @@ export async function getAuctionsCountAction(params: RequestValues, ctx: AtomicM
 
 export async function getAuctionAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const args = await filterQueryArgs(ctx.pathParams, {
-        auction_id: {type: 'id'},
+        auction_id: {type: 'bigint'},
     });
 
     const query = await ctx.db.query(
@@ -138,7 +138,7 @@ export async function getAuctionAction(params: RequestValues, ctx: AtomicMarketC
 export async function getAuctionLogsAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.logs || 100;
     const args = await filterQueryArgs({...ctx.pathParams, ...params}, {
-        auction_id: {type: 'id'},
+        auction_id: {type: 'bigint'},
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100)},
         order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'asc'},

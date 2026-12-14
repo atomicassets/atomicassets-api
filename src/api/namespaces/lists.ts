@@ -1,6 +1,6 @@
 import { DB } from '../server';
 import moize from 'moize';
-import { addValidationType, parseTypeString, validateId, validateName, validateString } from './validation';
+import { addValidationType, parseTypeString, validateBigint, validateId, validateName, validateString } from './validation';
 
 async function expandLists(strings: string[], db: DB): Promise<string[]> {
     const result: string[] = [];
@@ -41,6 +41,8 @@ export function initListValidator(db: DB): void {
         switch (innerType) {
             case 'id':
                 return validateId(result);
+            case 'bigint':
+                return validateBigint(result);
             case 'name':
                 return validateName(result);
             default:
