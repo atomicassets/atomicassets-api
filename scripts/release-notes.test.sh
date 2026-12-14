@@ -50,6 +50,36 @@ last_line() {
     printf '%s\n' "$RUN_OUT" | tail -n 1
 }
 
+contributors() {
+    printf '%s\n' "$RUN_OUT" |
+        awk '/^## Contributors$/ { inside = 1; next } inside && /^## / { exit } inside && /^- / { print }'
+}
+
+# --- fake gh -----------------------------------------------------------------
+
+# The script reads the contributors from GitHub's generate-notes endpoint. CI
+# has no gh login, so a fake gh on PATH prints the body in $WORK/gh-body,
+# records each argument of the generate-notes call on its own line in
+# $WORK/gh-args, and exits with the status in $WORK/gh-rc. A repo view call
+# prints the canonical name in $WORK/gh-repo. No case reaches the network.
+mkdir -p "$WORK/bin"
+printf 'example/repo\n' >"$WORK/gh-repo"
+cat >"$WORK/bin/gh" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = repo ]; then cat "$WORK/gh-repo"; exit 0; fi
+printf '%s\n' "\$@" >"$WORK/gh-args"
+rc="\$(cat "$WORK/gh-rc" 2>/dev/null || echo 0)"
+[ "\$rc" -eq 0 ] || { echo 'gh: HTTP 401: Bad credentials' >&2; exit "\$rc"; }
+cat "$WORK/gh-body"
+EOF
+chmod +x "$WORK/bin/gh"
+PATH="$WORK/bin:$PATH"
+printf '**Full Changelog**: https://github.com/example/repo/compare/a...b\n' >"$WORK/gh-body"
+
+gh_body() {
+    printf '%s\n' "$@" >"$WORK/gh-body"
+}
+
 # --- fixture -----------------------------------------------------------------
 
 mkdir -p "$WORK/repo/scripts"
@@ -288,6 +318,129 @@ else
     no "stable after only prereleases" "rc=$RUN_RC last='$(last_line)' commits=$(commit_lines)"
 fi
 git checkout -q main
+
+# --- 9: the contributors section ---------------------------------------------
+
+U=https://github.com/example/repo/pull
+gh_body "## What's Changed" \
+    "* fix: one by @zed in $U/12" \
+    "* feat: two by @Alice in $U/9" \
+    "* fix: three by @zed in $U/3" \
+    "* chore(deps): bump by @dependabot[bot] in $U/11" \
+    "* docs: four by @bob in $U/10" \
+    "" \
+    "## New Contributors" \
+    "* @bob made their first contribution in $U/10" \
+    "" \
+    "**Full Changelog**: https://github.com/example/repo/compare/1.0.0...1.1.0"
+run 1.1.0
+want="$(printf '%s\n' '- @Alice: #9' '- @bob: #10 (first contribution)' '- @dependabot[bot]: #11' '- @zed: #3, #12')"
+section_order="$(printf '%s\n' "$RUN_OUT" | grep -n '^## \(Features\|Contributors\|Commits\)$' | cut -d: -f2 | tr '\n' ' ')"
+if [ "$RUN_RC" -eq 0 ] && [ "$(contributors)" = "$want" ] &&
+    [ "$section_order" = "## Features ## Contributors ## Commits " ]; then
+    ok "1.1.0 lists each author once, sorted without case, PRs ascending, bot kept, first contribution marked, before Commits"
+else
+    no "contributors section" "rc=$RUN_RC order='$section_order' got='$(contributors)'"
+fi
+want_args="$(printf '%s\n' api repos/example/repo/releases/generate-notes \
+    -f tag_name=1.1.0 -f previous_tag_name=1.0.0 --jq .body)"
+if [ "$(cat "$WORK/gh-args")" = "$want_args" ]; then
+    ok "tag mode asks generate-notes for 1.0.0..1.1.0 with --jq .body and without target_commitish"
+else
+    no "tag mode gh arguments" "args='$(cat "$WORK/gh-args")'"
+fi
+
+# A title can hold " by @" and " in https://", a line can repeat, a URL can
+# name another repository, and a New Contributors line can have no PR line.
+# GitHub writes the canonical name, which here differs from origin by case.
+printf 'Example/Repo\n' >"$WORK/gh-repo"
+U2=https://github.com/Example/Repo/pull
+gh_body "## What's Changed" \
+    "* fix: revert by @mallory in https://github.com/example/repo/pull/1 by @aB in $U2/5" \
+    "* feat: two by @aB in $U2/5" \
+    "* feat: five by @a_b in $U2/6" \
+    "* feat: six by @Zed in $U2/8" \
+    "* feat: seven by @zed in $U2/7" \
+    "* feat: elsewhere by @eve in https://github.com/other/repo/pull/4" \
+    "* feat: longer by @eve in https://github.com/example/repo-fork/pull/4" \
+    "" \
+    "## New Contributors" \
+    "* @aB made their first contribution in $U2/5" \
+    "* @ghost made their first contribution in $U2/99" \
+    "" \
+    "**Full Changelog**: https://github.com/Example/Repo/compare/1.0.0...1.1.0"
+run 1.1.0
+printf 'example/repo\n' >"$WORK/gh-repo"
+want="$(printf '%s\n' '- @a_b: #6' '- @aB: #5 (first contribution)' '- @Zed: #8' '- @zed: #7')"
+if [ "$RUN_RC" -eq 0 ] && [ "$(contributors)" = "$want" ]; then
+    ok "titles with by and in, a repeated line, other repositories, and a stray new contributor give one line each, lowercase order"
+else
+    no "contributors edge cases" "rc=$RUN_RC got='$(contributors)'"
+fi
+
+gh_body "## What's Changed" \
+    "* feat: elsewhere by @eve in https://github.com/other/repo/pull/4" \
+    "" \
+    "**Full Changelog**: https://github.com/example/repo/compare/1.0.0...1.1.0"
+run 1.1.0
+if [ "$RUN_RC" -ne 0 ] && printf '%s\n' "$RUN_OUT" | grep -q 'example/repo'; then
+    ok "pull request lines with no URL of this repository exit non-zero"
+else
+    no "only other repository" "rc=$RUN_RC out='$RUN_OUT'"
+fi
+
+gh_body "**Full Changelog**: https://github.com/example/repo/compare/1.0.0...1.1.0"
+run 1.1.0
+if [ "$RUN_RC" -eq 0 ] && ! printf '%s\n' "$RUN_OUT" | grep -q '^## Contributors$' &&
+    printf '%s\n' "$RUN_OUT" | grep -qx '## Commits'; then
+    ok "a range with no merged pull request has no Contributors section"
+else
+    no "range with no PR" "rc=$RUN_RC out='$RUN_OUT'"
+fi
+
+gh_body "## What's Changed" "* an entry with no author or link"
+run 1.1.0
+if [ "$RUN_RC" -ne 0 ] && printf '%s\n' "$RUN_OUT" | grep -q 'generate-notes'; then
+    ok "a malformed generate-notes response exits non-zero and names the endpoint"
+else
+    no "malformed response" "rc=$RUN_RC out='$RUN_OUT'"
+fi
+
+gh_body "* fix: one by @zed in $U/12"
+echo 1 >"$WORK/gh-rc"
+run 1.1.0
+rm -f "$WORK/gh-rc"
+if [ "$RUN_RC" -ne 0 ] && printf '%s\n' "$RUN_OUT" | grep -q 'gh api' &&
+    printf '%s\n' "$RUN_OUT" | grep -q 'Bad credentials'; then
+    ok "a failed gh call exits non-zero and passes on the gh error"
+else
+    no "failed gh call" "rc=$RUN_RC out='$RUN_OUT'"
+fi
+
+# A PATH with the tools the script needs and no gh.
+mkdir -p "$WORK/nogh"
+for tool in bash env git awk sed sort cat; do
+    ln -sf "$(command -v "$tool")" "$WORK/nogh/$tool"
+done
+RUN_RC=0
+RUN_OUT="$(PATH="$WORK/nogh" scripts/release-notes.sh 1.1.0 2>&1)" || RUN_RC=$?
+if [ "$RUN_RC" -ne 0 ] && printf '%s\n' "$RUN_OUT" | grep -q 'needs gh'; then
+    ok "a missing gh exits non-zero and names gh"
+else
+    no "gh missing" "rc=$RUN_RC out='$RUN_OUT'"
+fi
+
+git tag -d 1.2.0 >/dev/null
+gh_body "* fix: keep the byte by @carol in $U/9"
+run 1.2.0 main
+sha="$(git rev-parse main)"
+if [ "$RUN_RC" -eq 0 ] && [ "$(contributors)" = "- @carol: #9" ] &&
+    [ "$(cat "$WORK/gh-args")" = "$(printf '%s\n' api repos/example/repo/releases/generate-notes \
+        -f tag_name=1.2.0 -f previous_tag_name=1.1.1 -f "target_commitish=$sha" --jq .body)" ]; then
+    ok "the preview passes target_commitish=<sha of main> and prints the section"
+else
+    no "preview contributors" "rc=$RUN_RC args='$(cat "$WORK/gh-args")' got='$(contributors)'"
+fi
 
 printf 'passed %s/%s\n' "$PASSED" "$CASES"
 [ "$PASSED" -eq "$CASES" ]
