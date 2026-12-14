@@ -4,7 +4,6 @@ import QueryBuilder from '../../../builder';
 import {fillSales} from '../filler';
 import {formatSale} from '../format';
 import {ApiError} from '../../../error';
-import {toInt} from '../../../../utils';
 import {memoize} from 'micro-memoize';
 import {filterQueryArgs, FilterValues} from '../../validation';
 import {hasAssetFilter} from '../../atomicassets/utils';
@@ -25,7 +24,7 @@ const LISTING_ORDER_MARKER = '/*listing_order_marker*/';
 export async function getSalesV2Action(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.sales_v2 || 100;
     const args = await filterQueryArgs(params, {
-        state: {type: 'string[]', min: 1},
+        state: {type: 'int[]', min: -32768, max: 32767},
 
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100)},
@@ -53,7 +52,7 @@ export async function getSalesV2Action(params: RequestValues, ctx: AtomicMarketC
         ctx,
         query,
         strongFilters: [],
-        saleStates: args.state.map(toInt),
+        saleStates: args.state,
         hasMainGinFilter: false,
     };
 

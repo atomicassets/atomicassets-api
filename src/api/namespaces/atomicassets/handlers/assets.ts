@@ -527,7 +527,7 @@ export async function getAssetsCountAction(params: RequestValues, ctx: AtomicAss
 
 export async function getAssetStatsAction(params: RequestValues, ctx: AtomicAssetsContext): Promise<any> {
     const args = await filterQueryArgs(ctx.pathParams, {
-        asset_id: {type: 'id'},
+        asset_id: {type: 'bigint'},
     });
 
     const assetQuery = await ctx.db.query(
@@ -591,7 +591,7 @@ async function getOriginalMintStats(ctx: AtomicAssetsContext, assetId: string): 
 export async function getAssetLogsAction(params: RequestValues, ctx: AtomicAssetsContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.logs || 100;
     const args = await filterQueryArgs({...ctx.pathParams, ...params}, {
-        asset_id: {type: 'id'},
+        asset_id: {type: 'bigint'},
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100)},
         order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'asc'},

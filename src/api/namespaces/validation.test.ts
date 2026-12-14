@@ -321,4 +321,43 @@ describe('filterQueryArgs', () => {
         });
 
     });
+
+    describe('bigint type', () => {
+
+        it('allows integers inside the Postgres bigint range as strings', async () => {
+            for (const value of ['0', '1', '-1', '1099511627776', '9223372036854775807', '-9223372036854775808']) {
+                const {a} = await filterQueryArgs({a: value}, {a: {type: 'bigint'}});
+                expect(a).to.equal(value);
+            }
+        });
+
+        it('returns the canonical decimal form of an integer', async () => {
+            for (const [value, canonical] of [['007', '7'], ['00', '0'], ['-0', '0'], ['-007', '-7']]) {
+                const {a} = await filterQueryArgs({a: value}, {a: {type: 'bigint'}});
+                expect(a).to.equal(canonical);
+            }
+        });
+
+        it('throws errors for values a bigint column refuses', async () => {
+            // The type accepts the range ends, so each refusal below comes
+            // from the bigint validator and not from a missing type.
+            const {low, high} = await filterQueryArgs(
+                {low: '-9223372036854775808', high: '9223372036854775807'},
+                {low: {type: 'bigint'}, high: {type: 'bigint'}}
+            );
+            expect([low, high]).to.deep.equal(['-9223372036854775808', '9223372036854775807']);
+
+            for (const value of [
+                'favicon.ico', 'HEAD', 'historypage.js', 'NewWindow_2_all.js', 'null', '1e9', '1.5',
+                '9223372036854775808', '-9223372036854775809', '99999999999999999999',
+            ]) {
+                const error = await filterQueryArgs({a: value}, {a: {type: 'bigint'}}).then(() => null, (e) => e);
+
+                expect(error, value).to.be.instanceof(ApiError);
+                expect(error.message).to.equal('Invalid value for parameter a');
+                expect(error.code).to.equal(400);
+            }
+        });
+
+    });
 });

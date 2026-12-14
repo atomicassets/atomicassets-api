@@ -14,7 +14,7 @@ export async function getLinksAction(params: RequestValues, ctx: AtomicToolsCont
         creator: {type: 'list[name]'},
         claimer: {type: 'list[name]'},
         public_key: {type: 'string', min: 1},
-        state: {type: 'string'},
+        state: {type: 'int[]', min: -32768, max: 32767},
 
         collection_blacklist: {type: 'list[name]'},
         collection_whitelist: {type: 'list[name]'},
@@ -47,8 +47,8 @@ export async function getLinksAction(params: RequestValues, ctx: AtomicToolsCont
         query.equal('key_data', pk.data.array);
     }
 
-    if (args.state) {
-        query.equalMany('state', args.state.split(','));
+    if (args.state.length) {
+        query.equalMany('state', args.state);
     }
 
     if (args.collection_blacklist.length) {
@@ -108,7 +108,7 @@ export async function getLinksCountAction(params: RequestValues, ctx: AtomicTool
 
 export async function getLinkAction(params: RequestValues, ctx: AtomicToolsContext): Promise<any> {
     const args = await filterQueryArgs(ctx.pathParams, {
-        link_id: {type: 'id'},
+        link_id: {type: 'bigint'},
     });
 
     const query = await ctx.db.query(
@@ -130,7 +130,7 @@ export async function getLinkAction(params: RequestValues, ctx: AtomicToolsConte
 export async function getLinkLogsAction(params: RequestValues, ctx: AtomicToolsContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.logs || 100;
     const args = await filterQueryArgs({...ctx.pathParams, ... params}, {
-        link_id: {type: 'id'},
+        link_id: {type: 'bigint'},
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100)},
         order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'asc'},

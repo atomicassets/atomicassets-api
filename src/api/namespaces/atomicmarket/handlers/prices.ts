@@ -74,7 +74,7 @@ export async function getPricesAction(params: RequestValues, ctx: AtomicMarketCo
 
 export async function getAssetSalesAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const args = await filterQueryArgs({...ctx.pathParams, ... params}, {
-        asset_id: {type: 'id'},
+        asset_id: {type: 'bigint'},
         seller: {type: 'list[name]'},
         buyer: {type: 'list[name]'},
         symbol: {type: 'string', min: 1},
