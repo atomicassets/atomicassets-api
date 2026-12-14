@@ -148,7 +148,7 @@ export async function getTemplatesCountAction(params: RequestValues, ctx: Atomic
 
 export async function getTemplateAction(params: RequestValues, ctx: AtomicAssetsContext): Promise<any> {
     const args = await filterQueryArgs(ctx.pathParams, {
-        template_id: {type: 'id'},
+        template_id: {type: 'bigint'},
     });
 
     const query = await ctx.db.query(
@@ -169,7 +169,7 @@ export async function getTemplateAction(params: RequestValues, ctx: AtomicAssets
 
 export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicAssetsContext): Promise<any> {
     const args = await filterQueryArgs(ctx.pathParams, {
-        template_id: {type: 'id'},
+        template_id: {type: 'bigint'},
     });
 
     const query = await ctx.db.query(
@@ -185,7 +185,7 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicA
 export async function getTemplateLogsAction(params: RequestValues, ctx: AtomicAssetsContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.logs || 100;
     const args = await filterQueryArgs({...ctx.pathParams, ...params}, {
-        template_id: {type: 'id'},
+        template_id: {type: 'bigint'},
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100)},
         order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'asc'},

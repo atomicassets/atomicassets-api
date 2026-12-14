@@ -33,18 +33,21 @@ export async function buildBoundaryFilter(
     dateColumn: string | null
 ): Promise<void> {
     const primaryBound = primaryType === 'int' ? {max: Number.MAX_SAFE_INTEGER} : {};
+    // An int primary column is a bigint column, so its id lists must hold
+    // integers the column accepts, or Postgres refuses the query.
+    const idList = primaryType === 'int' ? 'list[bigint]' : 'list[string]';
     const filters: FiltersDefinition = {
         lower_bound: {type: primaryType, min: 1, ...primaryBound},
         upper_bound: {type: primaryType, min: 1, ...primaryBound},
         before: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER},
         after: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER},
-        ids: {type: 'list[string]'},
+        ids: {type: idList},
     };
     let primaryColumnName;
 
     if (primaryColumn) {
         primaryColumnName = primaryColumn.split('.')[1] || primaryColumn;
-        filters[primaryColumnName] = {type: 'list[string]'};
+        filters[primaryColumnName] = {type: idList};
     }
     const args = await filterQueryArgs(values, filters);
 

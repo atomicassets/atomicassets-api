@@ -60,7 +60,7 @@ export class OfferApi {
 
     getOfferAction = async (params: RequestValues, ctx: AtomicAssetsContext): Promise<any> => {
         const args = await filterQueryArgs(ctx.pathParams, {
-            offer_id: {type: 'id'},
+            offer_id: {type: 'bigint'},
         });
 
         const query = await this.server.query(
