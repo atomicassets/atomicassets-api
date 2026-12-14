@@ -120,7 +120,7 @@ export async function getBuyOffersCountAction(params: RequestValues, ctx: Atomic
 
 export async function getBuyOfferAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const args = await filterQueryArgs(ctx.pathParams, {
-        buyoffer_id: {type: 'id'},
+        buyoffer_id: {type: 'bigint'},
     });
 
     const query = await ctx.db.query(
@@ -142,7 +142,7 @@ export async function getBuyOfferAction(params: RequestValues, ctx: AtomicMarket
 export async function getBuyOfferLogsAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const maxLimit = ctx.coreArgs.limits?.logs || 100;
     const args = await filterQueryArgs({...ctx.pathParams, ...params}, {
-        buyoffer_id: {type: 'id'},
+        buyoffer_id: {type: 'bigint'},
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100)},
         order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'asc'},

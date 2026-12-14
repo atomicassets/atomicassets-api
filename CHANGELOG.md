@@ -24,6 +24,7 @@ Drops templates deleted on chain from the template stats and moves seven runtime
 
 - `/v1/stats/templates` no longer returns a template deleted on chain. Before, the endpoint kept returning the template after its deletion, while `/v1/templates` excluded it. The new `include_deleted` parameter, `false` by default, returns the deleted templates as well. (#256)
 - A boolean filter sent as a JSON boolean in a POST body now takes effect. Before, a `bool` filter read only string values, so a native `true` or `false` was dropped and the filter kept its default. (#252)
+- A list endpoint now answers 400 instead of 500 when its `ids` filter, its id filter (such as `template_id` on `/v1/templates`) or its `state` filter holds a value that is not an integer. Send `ids` items with no spaces and no leading plus sign: `ids=1, 2` and `ids=+5` worked before and now get a 400. A single-object or logs route also answers 400 for an id outside the 64-bit integer range, and reads an id with leading zeros, such as `007`, as `7`. (#259)
 - `docker-compose.yml` gives the server and the filler 60 seconds and Postgres 120 seconds to stop before Docker kills the container, where the Docker default is 10 seconds, so Postgres can finish its shutdown checkpoint. The Postgres health check gains a start period of 30 seconds. (#245)
 
 ### Security
