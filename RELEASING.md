@@ -27,9 +27,10 @@ tag is what selects the line, in the release workflow and in
     scripts/release-notes.sh vX.Y.Z release/1.7
     ```
 
-    The preview composes the body from the `CHANGELOG.md` entry at that branch
-    and the commits since the previous tag, and it fails when the entry is
-    missing. It does not check the section names, so read the preview against
+    The preview composes the body from the `CHANGELOG.md` entry at that branch,
+    the `## Contributors` section from GitHub, and the commits since the
+    previous tag, and it fails when the entry is missing. It needs `gh` with a
+    login. It does not check the section names, so read the preview against
     the template below now, because the next step publishes an image.
 
     A change that touches a migration or the filler goes out as an
@@ -74,8 +75,9 @@ tag is what selects the line, in the release workflow and in
     gh release view X.Y.Z
     ```
 
-    The Release should render the sections, the commit list and the compare
-    link.
+    The Release should render the sections, the `## Contributors` section, the
+    commit list and the compare link. The tag mode of the script prints the
+    contributors too, so step 5 also needs `gh` with a login.
 
 Rollback for a deployment that already pulled the image: pin the previous image
 tag, which stays published. A migration that already ran is not undone by a
@@ -84,9 +86,9 @@ repin; see [UPGRADING.md](./UPGRADING.md).
 ## Body template
 
 The Release title is the tag name verbatim. The body is an optional
-one-sentence summary, then the sections that have items, then the commit list,
-then the compare link as the last line. Nothing follows the link, and a section
-with no items is left out.
+one-sentence summary, then the sections that have items, then the
+contributors, then the commit list, then the compare link as the last line.
+Nothing follows the link, and a section with no items is left out.
 
 ```
 <one-sentence summary, optional>
@@ -119,6 +121,10 @@ with no items is left out.
 
 - <a change a consumer notices that fits no section above>. (#N)
 
+## Contributors
+
+- @<login>: #N, #N (first contribution)
+
 ## Commits
 
 - <short sha> <subject>
@@ -141,6 +147,14 @@ stay bullets.
 
 `## Security` carries advisories and dependency lifts, each naming its GHSA or
 CVE identifier. A release with neither section leaves both out.
+
+`## Contributors` credits each person with a merged pull request in the tag
+range, one line per GitHub login sorted without case, with that person's pull
+requests in ascending order. The script builds it from GitHub's
+generate-notes data for the range. A bot keeps the login GitHub gives it, and
+` (first contribution)` marks the people GitHub lists as new contributors. A
+range with no merged pull request has no section. The `CHANGELOG.md` entry
+has no names of people.
 
 ## Voice
 
@@ -192,9 +206,12 @@ entry.
 - A prerelease tag is created with `--prerelease`, and a Release created for a
   tag older than the current latest is created with `--latest=false`.
 
-`scripts/release-notes.sh` needs bash, git, awk and sed. Without a ref it reads
-the `CHANGELOG.md` at the tag rather than from the working tree, so the body
-describes what the tag ships. It exits non-zero and names what is missing when
-no tag is given, when the tag does not exist, when the CHANGELOG at that ref
-carries no entry for the version, and when no earlier tag exists in the
-namespace.
+`scripts/release-notes.sh` needs bash, git, awk, sed and `gh` with a login. A
+preview calls `gh` too, with the commit of the ref as `target_commitish`.
+Without a ref it reads the `CHANGELOG.md` at the tag rather than from the
+working tree, so the body describes what the tag ships. It exits non-zero and
+names what is missing when no tag is given, when the tag does not exist, when
+the CHANGELOG at that ref carries no entry for the version, when no earlier
+tag exists in the namespace, when `gh` is missing or its call fails, when the
+generate-notes response has none of the expected lines for a range with
+commits, and when its pull request lines hold no URL of this repository.
