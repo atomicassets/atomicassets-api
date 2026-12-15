@@ -1,13 +1,204 @@
 import {initAtomicMarketTest} from '../test';
 import {getTestContext} from '../../../../utils/test';
 import {getTemplateStatsAction} from './stats';
+import {getSalesV2Action} from './sales2';
 import {SaleApiState} from '../index';
 import {expect} from 'chai';
+import {OfferState} from '../../../../filler/handlers/atomicassets';
 
 const {client, txit} = initAtomicMarketTest();
 
 describe('AtomicMarket Stats API', () => {
     describe('getTemplateStatsAction', () => {
+        txit('optionally summarizes current listings independently of historical time and paginates eligible templates', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'TOKEN1'});
+            await client.createToken({token_symbol: 'TOKEN2'});
+            const empty = await client.createTemplate();
+            const listed = await client.createTemplate();
+            const context = getTestContext(client);
+            const base = {collection_name: listed.collection_name, listing_symbol: 'TOKEN1', settlement_symbol: 'TOKEN1', listing_price: 42};
+            const bundle = await client.createFullSale({...base, state: SaleApiState.LISTED, created_at_time: 1}, {template_id: listed.template_id});
+            const extra = await client.createAsset({collection_name: listed.collection_name, template_id: listed.template_id});
+            await client.createOfferAsset({offer_id: bundle.offer_id, asset_id: extra.asset_id, index: 2});
+            await client.createFullSale({...base, state: SaleApiState.SOLD, final_price: 1}, {template_id: listed.template_id});
+            await client.createFullSale({...base, state: SaleApiState.CANCELED}, {template_id: listed.template_id});
+            await client.createFullSale({...base, collection_name: empty.collection_name, listing_symbol: 'TOKEN2', settlement_symbol: 'TOKEN2'}, {template_id: empty.template_id});
+            await client.refreshSalesFilters();
+            await client.refreshStatsMarket();
+
+            const plain = await getTemplateStatsAction({symbol: 'TOKEN1'}, context);
+            expect(plain.results[0]).not.to.have.property('listing_count');
+            const all = await getTemplateStatsAction({symbol: 'TOKEN1', include_listings: 'true', after: '100'}, context);
+            const noListing = all.results.find((r: any) => r.template.template_id === empty.template_id);
+            expect(noListing).to.include({listing_count: '0', lowest_listing_price: null});
+            const active = all.results.find((r: any) => r.template.template_id === listed.template_id);
+            expect(active.listing_count).to.equal('1');
+            expect(active.lowest_listing_price).to.include({amount: '42', token_symbol: 'TOKEN1'});
+            const page = await getTemplateStatsAction({
+                symbol: 'TOKEN1', include_listings: 'true', hide_unlisted_templates: 'true', limit: '1'
+            }, context);
+            expect(page.results.map((r: any) => r.template.template_id)).to.deep.equal([listed.template_id]);
+            const blocked = await getTemplateStatsAction({
+                symbol: 'TOKEN1', include_listings: 'true', hide_unlisted_templates: 'true',
+                collection_blacklist: listed.collection_name
+            }, context);
+            expect(blocked.results).to.have.length(0);
+        });
+
+        txit('bounds listing eligibility by the requested collection and matches the v2 sale summaries', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'TOKEN1'});
+            const selected = await client.createTemplate();
+            const unrelated = await client.createTemplate();
+            for (const [template, price] of [[selected, 37], [selected, 11], [unrelated, 1]] as const) {
+                await client.createFullSale({
+                    collection_name: template.collection_name, listing_symbol: 'TOKEN1',
+                    settlement_symbol: 'TOKEN1', listing_price: price
+                }, {template_id: template.template_id, schema_name: template.schema_name});
+            }
+            await client.refreshSalesFilters();
+            const queries: string[] = [];
+            const db = {
+                fetchOne: client.fetchOne.bind(client),
+                query: async (text: string, values?: any[]): Promise<any> => {
+                    queries.push(text);
+                    return client.query(text, values);
+                }
+            };
+            const filters = {symbol: 'TOKEN1', collection_name: selected.collection_name};
+            const {results} = await getTemplateStatsAction({
+                ...filters, include_listings: 'true', hide_unlisted_templates: 'true', limit: '1'
+            }, getTestContext(db));
+            const sales = await getSalesV2Action({
+                ...filters, template_id: selected.template_id, state: String(SaleApiState.LISTED), sort: 'price', order: 'asc'
+            }, getTestContext(client));
+            expect(sales).to.have.length(2);
+            expect(results).to.have.length(1);
+            expect(results[0].template.template_id).to.equal(selected.template_id);
+            expect(results[0].listing_count).to.equal(String(sales.length));
+            expect(results[0].lowest_listing_price).to.deep.equal(sales[0].price);
+            const membership = queries.find(sql => sql.includes('atomicmarket_stats_prices_master'));
+            expect(membership).to.include("listing.filter && ARRAY['t' || candidate.template_id]");
+            expect(queries.filter(sql => sql.includes('atomicmarket_sales_filters listing'))).to.have.length(1);
+
+            const scoped = await getTemplateStatsAction({
+                symbol: 'TOKEN1', include_listings: 'true', hide_unlisted_templates: 'true',
+                ids: unrelated.template_id, template_id: selected.template_id, schema_name: selected.schema_name,
+                collection_whitelist: selected.collection_name
+            }, getTestContext(client));
+            expect(scoped.results.map((row: any) => row.template.template_id)).to.deep.equal([selected.template_id]);
+
+            queries.length = 0;
+            const later = await getTemplateStatsAction({
+                symbol: 'TOKEN1', include_listings: 'true', page: '2', limit: '1'
+            }, getTestContext(db));
+            expect(later.results.map((row: any) => row.template.template_id)).to.deep.equal([unrelated.template_id]);
+            const pageQuery = queries.find(sql => sql.includes('atomicmarket_stats_prices_master'));
+            expect(pageQuery).to.match(/LIMIT \$\d+ OFFSET \$\d+\s*\) candidate\s+LEFT JOIN LATERAL/);
+        });
+
+        txit('uses v2 indexed order and converts the winner at the current exchange rate', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'WAX'});
+            await client.createToken({token_symbol: 'USD'});
+            await client.query(`
+                INSERT INTO delphioracle_pairs (contract, delphi_pair_name, median, median_precision,
+                    base_symbol, base_precision, quote_symbol, quote_precision, updated_at_block, updated_at_time)
+                VALUES ('dotest', 'usdwax', 8, 0, 'USD', 8, 'WAX', 8, 1, 1)
+            `);
+            await client.query(`
+                INSERT INTO atomicmarket_symbol_pairs (market_contract, listing_symbol, settlement_symbol,
+                    delphi_contract, delphi_pair_name, invert_delphi_pair)
+                VALUES ('amtest', 'USD', 'WAX', 'dotest', 'usdwax', true)
+            `);
+            const {template_id, collection_name, schema_name} = await client.createTemplate();
+            const base = {collection_name, settlement_symbol: 'WAX'};
+            const variable = await client.createFullSale({...base, listing_symbol: 'USD', listing_price: 1}, {template_id, schema_name});
+            await client.createFullSale({...base, listing_symbol: 'WAX', listing_price: 10}, {template_id, schema_name});
+            await client.refreshSalesFilters();
+            await client.query("UPDATE delphioracle_pairs SET median = 12 WHERE contract = 'dotest' AND delphi_pair_name = 'usdwax'");
+            const ctx = getTestContext(client);
+            const filters = {symbol: 'WAX', template_id};
+            const sales = await getSalesV2Action({...filters, state: String(SaleApiState.LISTED), sort: 'price', order: 'asc'}, ctx);
+            expect(sales[0].sale_id).to.equal(variable.sale_id);
+            expect(sales[0].price.amount).to.equal('12');
+            const page = await getTemplateStatsAction({...filters, include_listings: 'true'}, ctx);
+            expect(page.results[0].listing_count).to.equal('2');
+            expect(page.results[0].lowest_listing_price).to.deep.equal(sales[0].price);
+        });
+
+        txit('keeps listing eligibility and the summary in one snapshot when a sale closes', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'TOKEN1'});
+            const template = await client.createTemplate();
+            const sale = await client.createFullSale({
+                collection_name: template.collection_name, listing_symbol: 'TOKEN1',
+                settlement_symbol: 'TOKEN1', listing_price: 42
+            }, {template_id: template.template_id, schema_name: template.schema_name});
+            await client.refreshSalesFilters();
+            let closed = false;
+            const db = {
+                fetchOne: client.fetchOne.bind(client),
+                query: async (text: string, values?: any[]): Promise<any> => {
+                    const rows = await client.query(text, values);
+                    if (text.includes('atomicmarket_stats_prices_master')) {
+                        await client.query('UPDATE atomicmarket_sales SET state = $1 WHERE market_contract = $2 AND sale_id = $3',
+                            [SaleApiState.SOLD, 'amtest', sale.sale_id]);
+                        closed = true;
+                    }
+                    return rows;
+                }
+            };
+            const filters = {
+                symbol: 'TOKEN1', hide_unlisted_templates: 'true', include_listings: 'true',
+                lower_bound: template.template_id, upper_bound: String(Number(template.template_id) + 1)
+            };
+            const page = await getTemplateStatsAction(filters, getTestContext(db));
+            expect(closed).to.equal(true);
+            expect(page.results).to.have.length(1);
+            expect(page.results[0].listing_count).to.equal('1');
+            expect(page.results[0].lowest_listing_price.amount).to.equal('42');
+            const next = await getTemplateStatsAction(filters, getTestContext(client));
+            expect(next.results).to.have.length(0);
+        });
+
+        txit('rechecks stale sale and offer states and paginates eligible templates deterministically', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'TOKEN1'});
+            const templates = [];
+            const sales = [];
+            for (let i = 0; i < 4; i++) {
+                const template = await client.createTemplate();
+                templates.push(template);
+                sales.push(await client.createFullSale({
+                    collection_name: template.collection_name,
+                    listing_symbol: 'TOKEN1', settlement_symbol: 'TOKEN1', listing_price: 10
+                }, {template_id: template.template_id}));
+            }
+            await client.refreshSalesFilters();
+            // Leave the indexed LISTED rows stale, as can happen before the filter queue drains.
+            await client.query('UPDATE atomicmarket_sales SET state = $1 WHERE market_contract = $2 AND sale_id = $3',
+                [SaleApiState.SOLD, 'amtest', sales[0].sale_id]);
+            await client.query('UPDATE atomicassets_offers SET state = $1 WHERE contract = $2 AND offer_id = $3',
+                [OfferState.ACCEPTED, 'aatest', sales[1].offer_id]);
+            const context = getTestContext(client);
+            const params = {symbol: 'TOKEN1', include_listings: 'true', after: '9999999999999'};
+            const all = await getTemplateStatsAction(params, context);
+            for (const template of templates.slice(0, 2)) {
+                expect(all.results.find((row: any) => row.template.template_id === template.template_id))
+                    .to.include({listing_count: '0', lowest_listing_price: null});
+            }
+            for (let page = 1; page <= 2; page++) {
+                const result = await getTemplateStatsAction({
+                    ...params, hide_unlisted_templates: 'true', limit: '1', page: String(page)
+                }, context);
+                expect(result.results).to.have.length(1);
+                expect(result.results[0].template.template_id).to.equal(templates[page + 1].template_id);
+                expect(result.results[0].listing_count).to.equal('1');
+            }
+        });
+
         txit('gets the templates sales and volume', async () => {
             await client.createContractReader();
 

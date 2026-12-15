@@ -12,13 +12,17 @@ project follows semantic versioning.
 
 ## [2.8.0]
 
-Drops templates deleted on chain from the template stats and moves seven runtime dependencies past their published advisories.
+Template stats gain optional listing counts and prices, deleted templates stay hidden by default, and seven runtime dependencies receive updates.
 
 ### Upgrading
 
 - Image `ghcr.io/atomicassets/atomicassets-api:2.8.0`. The `2.8` and `latest` tags move to it.
 - The release has no migration.
 - An operator rewrites an entry of `trust_proxy`, `ip_whitelist` or `peer_whitelist` in `server.config.json` that is an IPv4-mapped IPv6 subnet with a prefix shorter than 96, such as `::ffff:10.0.0.0/8`, or an IPv6 subnet with zero leading bits, such as `::/1`. Such an entry matched every IPv4 client before and matches none now. An IPv4 range in IPv4 notation, such as `10.0.0.0/8`, and `::ffff:10.0.0.0/104` match as before. (#242)
+
+### Features
+
+- Pass `include_listings=true` to `/atomicmarket/v1/stats/templates` to get `listing_count` and `lowest_listing_price` in the requested settlement currency. The price comes from the first sale in v2 ascending price order. The index can lag live exchange rates. A bundle counts once per matching template at its full price. Time filters apply only to historical sales and volume. (#251)
 
 ### Bug fixes
 
