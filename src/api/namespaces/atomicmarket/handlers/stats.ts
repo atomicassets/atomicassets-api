@@ -305,6 +305,61 @@ export async function getSchemaStatsByCollectionV2Action(params: RequestValues, 
     };
 }
 
+// Read eligibility and price in one snapshot. A sale may close between two pool queries.
+function withTemplateListings(templates: QueryBuilder, hideUnlisted: boolean, order: string, page: number, limit: number): QueryBuilder {
+    // If every template qualifies, skip earlier pages before any listing probes.
+    // Otherwise preserve the sort order and stop probing at the last eligible row.
+    if (hideUnlisted) templates.append('OFFSET 0');
+    else templates.paginate(page, limit);
+    const eligible = new QueryBuilder(`
+        SELECT candidate.*, winner.sale_id, COALESCE(winner.listing_count, '0') AS listing_count
+        FROM (${templates.buildString()}) candidate
+        ${hideUnlisted ? 'JOIN' : 'LEFT JOIN'} LATERAL (
+            SELECT listing.sale_id, count(*) OVER ()::text AS listing_count
+            FROM atomicmarket_sales_filters listing
+            WHERE listing.market_contract = $2 AND listing.assets_contract = $1
+                AND listing.settlement_symbol = $3 AND listing.sale_state = 1
+                AND listing.filter && ARRAY['t' || candidate.template_id]
+                -- A join here can scan the entire sales table for each candidate template.
+                AND EXISTS (
+                    SELECT 1 FROM atomicmarket_sales sale
+                    LEFT JOIN atomicassets_offers offer ON offer.contract = sale.assets_contract AND offer.offer_id = sale.offer_id
+                    WHERE sale.market_contract = listing.market_contract AND sale.sale_id = listing.sale_id
+                        AND atomicmarket_get_sale_state(sale.state, offer.state) = 1
+                    OFFSET 0
+                )
+            ORDER BY listing.price ASC NULLS LAST, listing.sale_id
+            LIMIT 1
+        ) winner ON true
+        ${order}
+    `, templates.buildValues());
+    if (hideUnlisted) eligible.paginate(page, limit);
+
+    // Convert only the winning price on each returned row, including on later pages.
+    return new QueryBuilder(`
+        SELECT selected.*, CASE WHEN master.raw_price IS NULL THEN NULL ELSE
+            master.price::jsonb || jsonb_build_object('amount', master.raw_price::text)
+        END AS lowest_listing_price
+        FROM (${eligible.buildString()}) selected
+        LEFT JOIN LATERAL (
+            SELECT price, raw_price FROM atomicmarket_sales_master
+            WHERE market_contract = $2 AND sale_id = selected.sale_id
+            LIMIT 1
+        ) master ON true
+        ${order}
+    `, eligible.buildValues());
+}
+
+export interface TemplateListingSummary {
+    listing_count: string;
+    lowest_listing_price: {
+        amount: string;
+        token_precision: number;
+        token_symbol: string;
+        token_contract: string;
+    } | null;
+}
+
 export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const args = await filterQueryArgs(params, {
         symbol: {type: 'string', min: 1},
@@ -315,6 +370,7 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
 
         hide_unlisted_templates: {type: 'bool', default: false},
         include_deleted: {type: 'bool', default: false},
+        include_listings: {type: 'bool', default: false},
 
         search: {type: 'string', min: 1},
 
@@ -360,7 +416,7 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
     await buildBoundaryFilter(params, query, '"template".template_id', 'int', null);
     buildDataConditions(params, query, {templateTable: '"template"'});
 
-    if (args.hide_unlisted_templates) {
+    if (args.hide_unlisted_templates && !args.include_listings) {
         query.addCondition(`EXISTS(
             SELECT sale_id FROM atomicmarket_sales_filters_listed listing
             WHERE listing.assets_contract = template.contract AND array['t' || template.template_id] && listing.filter
@@ -375,15 +431,14 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
         query.equalMany('template.schema_name', args.schema_name);
     }
 
-    if (args.sort === 'sales') {
-        query.append('ORDER BY sales DESC NULLS LAST, template_id ASC');
-    } else {
-        query.append('ORDER BY volume DESC NULLS LAST, template_id ASC');
-    }
-
-    query.paginate(args.page, args.limit);
-
-    const templateQuery = await ctx.db.query(query.buildString(), query.buildValues());
+    const order = args.sort === 'sales'
+        ? 'ORDER BY sales DESC NULLS LAST, template_id ASC'
+        : 'ORDER BY volume DESC NULLS LAST, template_id ASC';
+    query.append(order);
+    const page = args.include_listings
+        ? withTemplateListings(query, args.hide_unlisted_templates, order, args.page, args.limit)
+        : query.paginate(args.page, args.limit);
+    const templateQuery = await ctx.db.query(page.buildString(), page.buildValues());
 
     const templateLookup: { [key: string]: any } = {};
     const result = await ctx.db.query(
@@ -398,6 +453,9 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
     return {
         symbol,
         results: templateQuery.rows.map((row: any) => ({
+            ...(args.include_listings ? {
+                listing_count: row.listing_count, lowest_listing_price: row.lowest_listing_price
+            } satisfies TemplateListingSummary : {}),
             sales: row.sales,
             volume: row.volume,
             template: formatTemplate(templateLookup[String(row.template_id)])
