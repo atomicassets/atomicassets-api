@@ -1,5 +1,5 @@
 import {AtomicMarketContext, SaleApiState} from '../index';
-import {SaleState} from '../../../../filler/handlers/atomicmarket';
+import {SaleState, TemplateBuyofferState} from '../../../../filler/handlers/atomicmarket';
 import { buildBoundaryFilter, RequestValues } from '../../utils';
 import {formatCollection, formatTemplate} from '../../atomicassets/format';
 import {ApiError} from '../../../error';
@@ -461,6 +461,98 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
             template: formatTemplate(templateLookup[String(row.template_id)])
         }))
     };
+}
+
+interface DepthLevel {
+    price: string;
+    count: string;
+    cumulative_count: string;
+}
+
+interface DepthSide {
+    levels: DepthLevel[];
+    level_count: string;
+    total: string;
+}
+
+export async function getTemplateDepthAction(params: RequestValues, ctx: AtomicMarketContext): Promise<{
+    template_id: string;
+    symbol: Awaited<ReturnType<typeof fetchSymbol>>;
+    bids: DepthSide;
+    asks: DepthSide;
+    spread: string | null;
+}> {
+    const {template_id} = await filterQueryArgs(ctx.pathParams, {template_id: {type: 'bigint'}});
+    const args = await filterQueryArgs(params, {
+        symbol: {type: 'string', min: 1},
+        limit: {type: 'int', min: 2, max: 1000, default: 1000},
+        include_deleted: {type: 'bool', default: false},
+        collection_name: {type: 'list[name]'},
+        schema_name: {type: 'list[name]'}
+    });
+    if (!template_id || template_id.startsWith('-')) throw new ApiError('Invalid template_id', 400);
+    const {atomicassets_account, atomicmarket_account} = ctx.coreArgs;
+    const symbol = await fetchSymbol(ctx.db, atomicmarket_account, args.symbol);
+    if (!symbol) throw new ApiError('Symbol not found', 400);
+
+    const template = new QueryBuilder('SELECT template_id FROM atomicassets_templates',
+        [atomicassets_account, atomicmarket_account, args.symbol, template_id, args.limit]);
+    // QueryBuilder may reuse $4 for a digit-only collection or schema name.
+    template.addCondition('contract = $1 AND template_id = $4::text::bigint');
+    if (!args.include_deleted) template.isNull('deleted_at_block');
+    if (args.collection_name.length) template.equalMany('collection_name', args.collection_name);
+    if (args.schema_name.length) template.equalMany('schema_name', args.schema_name);
+    await buildGreylistFilter(params, template, {collectionName: 'collection_name'});
+
+    // The index can lag the oracle. Reprice matching sales using the indexer's
+    // conversion function without loading the full sales view for every order.
+    const {rows} = await ctx.db.query<DepthLevel & {side: 'bids' | 'asks', level_count: string}>(`
+        WITH target AS (${template.buildString()}),
+        levels AS (
+            SELECT 'bids' AS side, bid.price, count(*) AS count
+            FROM atomicmarket_template_buyoffers bid
+            WHERE EXISTS (SELECT FROM target) AND bid.template_id = $4::text::bigint
+                AND bid.assets_contract = $1 AND bid.market_contract = $2
+                AND bid.token_symbol = $3 AND bid.state = ${TemplateBuyofferState.LISTED}
+            GROUP BY bid.price
+            UNION ALL
+            SELECT 'asks', calc_listing_price(sale.final_price, sale.listing_price, pair.invert_delphi_pair,
+                oracle.median, oracle.quote_precision, oracle.base_precision, oracle.median_precision), count(*)
+            FROM atomicmarket_sales_filters listing
+            JOIN atomicmarket_sales sale ON sale.market_contract = listing.market_contract AND sale.sale_id = listing.sale_id
+            JOIN atomicassets_offers offer ON offer.contract = sale.assets_contract AND offer.offer_id = sale.offer_id
+            LEFT JOIN atomicmarket_symbol_pairs pair ON pair.market_contract = sale.market_contract
+                AND pair.listing_symbol = sale.listing_symbol AND pair.settlement_symbol = sale.settlement_symbol
+            LEFT JOIN delphioracle_pairs oracle ON oracle.contract = pair.delphi_contract AND oracle.delphi_pair_name = pair.delphi_pair_name
+            WHERE EXISTS (SELECT FROM target) AND listing.filter && ARRAY['t' || $4::text]
+                AND listing.assets_contract = $1 AND listing.market_contract = $2
+                AND listing.settlement_symbol = $3 AND listing.sale_state = 1
+                AND atomicmarket_get_sale_state(sale.state, offer.state) = 1
+            GROUP BY 2
+        ), depth AS (
+            SELECT *, sum(count) OVER book AS cumulative_count, row_number() OVER book AS position,
+                count(*) OVER (PARTITION BY side) AS level_count
+            FROM levels
+            WINDOW book AS (PARTITION BY side ORDER BY CASE WHEN side = 'bids' THEN -price ELSE price END)
+        )
+        SELECT side, price::text, count::text, cumulative_count::text, level_count::text
+        FROM depth
+        -- Sample evenly across the intervals between first and last, after summing all levels.
+        WHERE level_count <= $5 OR (position - 1) * ($5 - 1) % NULLIF(level_count - 1, 0) < $5 - 1
+        ORDER BY side, position
+    `, template.buildValues());
+
+    const bids: DepthSide = {levels: [], level_count: '0', total: '0'};
+    const asks: DepthSide = {levels: [], level_count: '0', total: '0'};
+    for (const {side, level_count, ...level} of rows) {
+        const book = side === 'bids' ? bids : asks;
+        book.levels.push(level);
+        book.level_count = level_count;
+        book.total = level.cumulative_count;
+    }
+    const spread = bids.levels.length && asks.levels.length
+        ? String(BigInt(asks.levels[0].price) - BigInt(bids.levels[0].price)) : null;
+    return {template_id, symbol, bids, asks, spread};
 }
 
 export async function getMarketStatsAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
