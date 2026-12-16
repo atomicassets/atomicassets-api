@@ -373,12 +373,18 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
             '/v1/stats/templates': {
                 get: {
                     tags: ['stats'],
-                    summary: 'Get templates ordered by market activity',
+                    summary: 'Get templates ordered by name, sales, volume, listing count or floor price',
+                    description: [
+                        'Time filters affect only historical sales and volume. Listing counts and floors use current eligible sales in the requested symbol.',
+                        'Count ranges apply before pagination. Templates with no matching sales or listings count as zero for the corresponding range. Each minimum must be at most its maximum.',
+                        'Price bounds apply to the template floor before pagination. A template listed at 10 and 12 is excluded by min_price=12. The floor uses the current settlement amount of the first sale in v2 ascending price order. Indexed order can lag exchange rates.',
+                        'Filter mutable or immutable template attributes with data.<field> or template_data.<field>. Examples include data.rarity=common, template_data:text.rarity=common, data:number.level=4 and data:bool.foil=true.'
+                    ].join('\n\n'),
                     parameters: [
                         {
                             name: 'symbol',
                             in: 'query',
-                            description: 'Token Symbol',
+                            description: 'Settlement token symbol, e.g. WAX',
                             required: true,
                             schema: {
                                 type: 'string'
@@ -387,8 +393,8 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
                         {
                             name: 'search',
                             in: 'query',
-                            description: 'Perform a collection search',
-                            required: true,
+                            description: 'Fuzzy search by template name',
+                            required: false,
                             schema: {
                                 type: 'string'
                             }
@@ -396,7 +402,7 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
                         {
                             name: 'collection_name',
                             in: 'query',
-                            description: 'Collection Name',
+                            description: 'Comma-separated collection names',
                             required: false,
                             schema: {
                                 type: 'string'
@@ -405,35 +411,69 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
                         {
                             name: 'schema_name',
                             in: 'query',
-                            description: 'Schema Name',
+                            description: 'Comma-separated schema names',
                             required: false,
                             schema: {
                                 type: 'string'
                             }
                         },
                         {
-                            name: 'template_id',
+                            name: 'match',
                             in: 'query',
-                            description: 'Template Id',
-                            required: false,
-                            schema: {
-                                type: 'string'
-                            }
+                            description: 'Case-insensitive substring of the template name',
+                            schema: {type: 'string'}
                         },
+                        ...greylistFilterParameters,
                         {
                             name: 'include_listings',
                             in: 'query',
-                            description: 'Include current listing counts and the first price in v2 ascending order for the settlement symbol. Historical after/before do not restrict listings.',
+                            description: 'Return lowest_listing_price and the full listing_count for this symbol, including listings outside the bounds. Listing sorts and price and count filters work without these fields.',
                             schema: {type: 'boolean', default: false}
                         },
                         {
                             name: 'hide_unlisted_templates',
                             in: 'query',
-                            description: 'Hide templates without any listed sale',
+                            description: 'Require a listing in this symbol when including listings, filtering by listing count or sorting by price or listing_count. Either price bound always excludes unlisted templates. Without listing or price options, any listed sale qualifies.',
                             required: false,
                             schema: {
-                                type: 'boolean',
+                                type: 'boolean', default: false
                             }
+                        },
+                        {
+                            name: 'min_sales',
+                            in: 'query',
+                            description: 'Inclusive minimum number of historical sales in the selected time window.',
+                            schema: {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER}
+                        },
+                        {
+                            name: 'max_sales',
+                            in: 'query',
+                            description: 'Inclusive maximum number of historical sales in the selected time window.',
+                            schema: {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER}
+                        },
+                        {
+                            name: 'min_listing_count',
+                            in: 'query',
+                            description: 'Inclusive minimum number of current listings in the requested symbol, independent of the time window.',
+                            schema: {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER}
+                        },
+                        {
+                            name: 'max_listing_count',
+                            in: 'query',
+                            description: 'Inclusive maximum number of current listings in the requested symbol, independent of the time window.',
+                            schema: {type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER}
+                        },
+                        {
+                            name: 'min_price',
+                            in: 'query',
+                            description: 'Inclusive minimum template floor in decimal units of symbol (e.g. 12.5 WAX as 12.5).',
+                            schema: {type: 'number', minimum: 0}
+                        },
+                        {
+                            name: 'max_price',
+                            in: 'query',
+                            description: 'Inclusive maximum template floor in decimal units of symbol. Must be at least min_price.',
+                            schema: {type: 'number', minimum: 0}
                         },
                         {
                             name: 'include_deleted',
@@ -441,25 +481,40 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
                             description: 'Include deleted templates (default: false)',
                             required: false,
                             schema: {
-                                type: 'boolean',
+                                type: 'boolean', default: false
                             }
                         },
                         ...dateBoundaryParameters,
                         ...getPrimaryBoundaryParams('template_id'),
-                        ...paginationParameters,
+                        {
+                            name: 'page',
+                            in: 'query',
+                            schema: {type: 'integer', minimum: 1, default: 1}
+                        },
+                        {
+                            name: 'limit',
+                            in: 'query',
+                            schema: {type: 'integer', minimum: 1, maximum: 1000, default: 100}
+                        },
                         {
                             name: 'sort',
                             in: 'query',
-                            description: 'Column to sort',
+                            description: 'Name uses the displayed template name, with unnamed templates last. Unlisted templates count as zero for listing_count and sort last for price in either direction. Ties use ascending template ID.',
                             required: false,
                             schema: {
                                 type: 'string',
-                                enum: ['volume', 'sales'],
+                                enum: ['volume', 'sales', 'price', 'listing_count', 'name'],
                                 default: 'volume'
                             }
+                        },
+                        {
+                            name: 'order',
+                            in: 'query',
+                            description: 'Direction for all sort options, including sales and volume. For the fewest available listings first, use sort=listing_count&order=asc&hide_unlisted_templates=true.',
+                            schema: {type: 'string', enum: ['asc', 'desc'], default: 'desc'}
                         }
                     ],
-                    responses: getOpenAPI3Responses([200, 500], {
+                    responses: getOpenAPI3Responses([200, 400, 500], {
                         type: 'object',
                         properties: {
                             symbol: SymbolResult,
