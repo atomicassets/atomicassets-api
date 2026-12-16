@@ -145,18 +145,23 @@ export async function getPricesSalesDaysAction(params: RequestValues, ctx: Atomi
         before: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER}
     });
 
+    const symbols = args.symbol?.split(',');
+    const singleSymbol = symbols?.length === 1;
+    const tokenFields = 'token.token_symbol, token.token_precision, token.token_contract';
     const query = new QueryBuilder(`
-                SELECT 
-                    (PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY price.price))::bigint median, 
-                    AVG(price.price)::bigint average,
-                    SUM(price.price)::bigint volume,
-                    COUNT(*) sales, token.token_symbol, token.token_precision, token.token_contract,
-                    (price.time / (3600 * 24 * 1000)) daytime
-                FROM atomicmarket_stats_prices_master price, atomicmarket_tokens token 
-            `);
+        SELECT (PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY price.price))::bigint median,
+               AVG(price.price)::bigint average,
+               SUM(price.price)::bigint volume,
+               COUNT(*) sales,
+               ${singleSymbol ? '' : tokenFields + ','}
+               (price.time / (3600 * 24 * 1000)) daytime
+        FROM atomicmarket_stats_prices_master price
+    `);
 
     query.equal('price.market_contract', ctx.coreArgs.atomicmarket_account);
-    query.addCondition('price.market_contract = token.market_contract AND price.symbol = token.token_symbol');
+    if (!singleSymbol) {
+        query.appendToBase('JOIN atomicmarket_tokens token ON price.market_contract = token.market_contract AND price.symbol = token.token_symbol');
+    }
 
     if (args.collection_name.length) {
         query.equalMany('price.collection_name', args.collection_name);
@@ -174,8 +179,8 @@ export async function getPricesSalesDaysAction(params: RequestValues, ctx: Atomi
         query.equalMany('price.asset_id', args.asset_id);
     }
 
-    if (args.symbol) {
-        query.equalMany('price.symbol', args.symbol.split(','));
+    if (symbols) {
+        query.equalMany('price.symbol', symbols);
     }
 
     if (args.after) {
@@ -186,10 +191,17 @@ export async function getPricesSalesDaysAction(params: RequestValues, ctx: Atomi
         query.addCondition('price.time <= ' + query.addVariable(args.before));
     }
 
-    query.group(['token.market_contract', 'token.token_symbol', 'daytime']);
-    query.append('ORDER BY daytime ASC');
-
-    const prices = await ctx.db.query(query.buildString(), query.buildValues());
+    query.group(singleSymbol ? ['daytime'] : ['token.market_contract', 'token.token_symbol', 'daytime']);
+    let sql = query.buildString();
+    if (singleSymbol) {
+        // A market and symbol identify one token. Keep its metadata out of the sort for each sale.
+        const market = query.addVariable(ctx.coreArgs.atomicmarket_account);
+        const symbol = query.addVariable(symbols[0]);
+        sql = `SELECT daily.*, ${tokenFields}
+               FROM (${sql}) daily
+               JOIN atomicmarket_tokens token ON token.market_contract = ${market} AND token.token_symbol = ${symbol}`;
+    }
+    const prices = await ctx.db.query(sql + ' ORDER BY daytime ASC', query.buildValues());
 
     return prices.rows.map(row => ({
         median: row.median,
