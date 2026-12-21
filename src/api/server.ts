@@ -65,7 +65,7 @@ export class HTTPServer implements DB {
             max: config.max_db_connections || 50,
             idleTimeoutMillis: 1000 * 60 * 4,
         });
-        this.metricsCollector = new MetricsCollectorHandler(connection, 'api', os.hostname(), {});
+        this.metricsCollector = new MetricsCollectorHandler(connection, 'api', os.hostname(), {queryPool: this.database});
         this.web = new WebServer(this);
 
         this.httpServer = http.createServer(this.web.express);
