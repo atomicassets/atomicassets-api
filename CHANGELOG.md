@@ -10,6 +10,19 @@ order; the entry is the editorial text of the version's GitHub Release. The 1.7
 maintenance line continues in `CHANGELOG.md` on the `release/1.7` branch. This
 project follows semantic versioning.
 
+## [2.8.1]
+
+Buy offer counts and lists now agree when an asset has been burned.
+
+### Upgrading
+
+- Image `ghcr.io/atomicassets/atomicassets-api:2.8.1`. The `2.8` and `latest` tags move to it.
+- No migration or configuration change is required.
+
+### Bug fixes
+
+- The pending filter excludes buy offers for burned assets. The invalid filter includes them. (#268)
+
 ## [2.8.0]
 
 Template stats gain optional listing counts and prices, deleted templates stay hidden by default, and seven runtime dependencies receive updates.
