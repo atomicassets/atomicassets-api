@@ -243,6 +243,7 @@ class WebServer {
         const server = this.server;
 
         return async (req: express.Request, res: express.Response): Promise<void> => {
+            if (res.destroyed) return;
             try {
                 const params = mergeRequestData(req);
                 const pathParams = req.params || {};
@@ -250,13 +251,16 @@ class WebServer {
                 const ctx: ActionHandlerContext<any> = {
                     pathParams,
                     db: server,
-                    coreArgs: core.args
+                    coreArgs: core.args,
+                    isDisconnected: () => res.destroyed
                 };
 
                 const result = await handler(params, ctx);
 
+                if (res.destroyed) return;
                 res.json({success: true, data: result, query_time: Date.now()});
             } catch (error) {
+                if (res.destroyed) return;
                 respondApiError(res, error);
             }
         };

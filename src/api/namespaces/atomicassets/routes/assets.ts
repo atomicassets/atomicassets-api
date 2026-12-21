@@ -40,7 +40,7 @@ export class AssetApi {
 
     getAssetsAction = async (params: RequestValues, ctx: AtomicAssetsContext): Promise<any> => {
         const assetIDs = await getRawAssetsAction(params, ctx);
-        if (!Array.isArray(assetIDs)) {
+        if (!Array.isArray(assetIDs) || ctx.isDisconnected?.()) {
             return assetIDs;
         }
 

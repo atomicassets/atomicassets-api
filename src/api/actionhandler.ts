@@ -4,7 +4,8 @@ import { RequestValues } from './namespaces/utils';
 export interface ActionHandlerContext<T> {
     pathParams: RequestValues,
     db: DB,
-    coreArgs: T
+    coreArgs: T,
+    isDisconnected?: () => boolean
 }
 
 export type ActionHandler = (params: RequestValues, ctx: ActionHandlerContext<any>) => Promise<any>;

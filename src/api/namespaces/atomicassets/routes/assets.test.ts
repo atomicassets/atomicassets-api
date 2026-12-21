@@ -67,4 +67,13 @@ describe('AtomicAssets listing count responses', () => {
         expect(formatter.called).to.equal(false);
         expect(hook.called).to.equal(false);
     });
+
+    it('skips hydration when the client disconnects during the ID read', async () => {
+        const {api, ctx, query, formatter, hook} = setup();
+        ctx.isDisconnected = () => query.called;
+        await api.getAssetsAction({}, ctx);
+        expect(query.calledOnce).to.equal(true);
+        expect(formatter.called).to.equal(false);
+        expect(hook.called).to.equal(false);
+    });
 });

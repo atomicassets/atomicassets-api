@@ -30,6 +30,29 @@ describe('WebServer request parsers', () => {
         server.socket.io.close();
     });
 
+    it('skips dispatch and serialization after disconnect', async () => {
+        let closed = false;
+        let calls = 0;
+        let replies = 0;
+        let detected = false;
+        const handler = server.web.returnAsJSON(async (_, ctx) => {
+            calls++;
+            closed = true;
+            detected = ctx.isDisconnected?.();
+            return [];
+        }, {args: {}} as never);
+        const response = {
+            get destroyed() { return closed; },
+            json: () => { replies++; },
+        } as unknown as express.Response;
+        const request = {query: {}} as express.Request;
+        await handler(request, response, () => {});
+        await handler(request, response, () => {});
+        expect(calls).to.equal(1);
+        expect(detected).to.equal(true);
+        expect(replies).to.equal(0);
+    });
+
     it('parses JSON before merging body values over query parameters', async () => {
         const body = {value: 1.25, nested: {enabled: true}, items: ['one', 'two']};
         const res = await supertest(app).post('/parser?value=query&queryOnly=yes')
