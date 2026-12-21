@@ -29,6 +29,10 @@ import { ApiError } from '../../../error';
 import { filterQueryArgs } from '../../validation';
 
 export class AssetApi {
+    private readonly pending = new Map<string, {
+        rows: Promise<any[]>, followers: number, reply: {body?: Buffer}
+    }>();
+
     constructor(
         readonly core: AtomicAssetsNamespace,
         readonly server: HTTPServer,
@@ -44,11 +48,35 @@ export class AssetApi {
             return assetIDs;
         }
 
-        return await fillAssets(
+        const hydrate = () => fillAssets(
             this.server, this.core.args.atomicassets_account,
             assetIDs,
             this.assetFormatter, this.assetView, this.fillerHook
         );
+
+        if (!ctx.cacheMissKey || this.fillerHook || !assetIDs.length) return hydrate();
+
+        // Ownership can change between two ID reads for the same URL.
+        const key = ctx.cacheMissKey + ':' + assetIDs.join(',');
+        const pending = this.pending.get(key);
+        if (pending) {
+            if (pending.followers >= 8) return hydrate();
+            pending.followers++;
+            ctx.sharedReply = pending.reply;
+            return pending.rows;
+        }
+        if (this.pending.size >= 64) return hydrate();
+
+        const rows = hydrate();
+        const page = {rows, followers: 0, reply: {}};
+        this.pending.set(key, page);
+        try {
+            const result = await rows;
+            if (page.followers) ctx.sharedReply = page.reply;
+            return result;
+        } finally {
+            this.pending.delete(key);
+        }
     };
 
     multipleAssetEndpoints(router: express.Router): any {

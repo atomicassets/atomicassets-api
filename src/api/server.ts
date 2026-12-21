@@ -201,22 +201,25 @@ class WebServer {
                     // whitelisted peer still bills whatever bucket keyGenerator
                     // derives from req.ip, which is another client's bucket once
                     // trust_proxy reads req.ip from a forwarded header.
-                    const skipBilling = isWhitelisted(req);
+                    const billingKey = isWhitelisted(req) ? undefined : keyGenerator(req);
 
                     const sendFn: Send = res.send.bind(res);
 
-                    res.send = (data): express.Response => {
-                        if (!skipBilling) {
-                            (async (): Promise<void> => {
-                                const limitExceeded = Math.ceil((Date.now() - requestTime) / 1000) - 1;
-                                const key = keyGenerator(req);
-
-                                for (let i = 0; i < limitExceeded; i++) {
-                                    await store.increment(key);
-                                }
-                            })();
+                    // A disconnect skips res.send but still consumes database time.
+                    let billed = false;
+                    const charge = async (): Promise<void> => {
+                        if (billed || billingKey === undefined) return;
+                        billed = true;
+                        const extra = Math.ceil((Date.now() - requestTime) / 1000) - 1;
+                        for (let i = 0; i < extra; i++) {
+                            await store.increment(billingKey);
                         }
-
+                    };
+                    res.locals.billExecutionTime = () => {
+                        charge().catch(error => logger.warn('Execution time billing failed', error));
+                    };
+                    res.send = (data): express.Response => {
+                        res.locals.billExecutionTime();
                         return sendFn(data) as unknown as express.Response;
                     };
 
@@ -243,8 +246,8 @@ class WebServer {
         const server = this.server;
 
         return async (req: express.Request, res: express.Response): Promise<void> => {
-            if (res.destroyed) return;
             try {
+                if (res.destroyed) return;
                 const params = mergeRequestData(req);
                 const pathParams = req.params || {};
 
@@ -252,16 +255,25 @@ class WebServer {
                     pathParams,
                     db: server,
                     coreArgs: core.args,
-                    isDisconnected: () => res.destroyed
+                    isDisconnected: () => res.destroyed,
+                    cacheMissKey: res.locals?.cacheMissKey
                 };
 
                 const result = await handler(params, ctx);
 
                 if (res.destroyed) return;
+                if (ctx.sharedReply) {
+                    // Compression can retain an entire buffer for each slow client.
+                    ctx.sharedReply.body ??= Buffer.from(JSON.stringify({success: true, data: result, query_time: Date.now()}));
+                    res.set('Content-Type', 'application/json; charset=utf-8').send(ctx.sharedReply.body);
+                    return;
+                }
                 res.json({success: true, data: result, query_time: Date.now()});
             } catch (error) {
                 if (res.destroyed) return;
                 respondApiError(res, error);
+            } finally {
+                if (res.destroyed) res.locals?.billExecutionTime?.();
             }
         };
     };

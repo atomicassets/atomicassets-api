@@ -76,4 +76,54 @@ describe('AtomicAssets listing count responses', () => {
         expect(formatter.called).to.equal(false);
         expect(hook.called).to.equal(false);
     });
+
+    it('shares one pending hydration per cache key and ordered page, then forgets it', async () => {
+        const {ctx, query, formatter} = setup();
+        const api = new AssetApi({args: ctx.coreArgs} as AtomicAssetsNamespace,
+            ctx.db as HTTPServer, 'Asset', 'atomicassets_assets_master', formatter);
+        const load = (key: string) => api.getAssetsAction({}, {...ctx, cacheMissKey: key});
+        const [a, b] = await Promise.all([load('first'), load('first'), load('second')]);
+        expect(a).to.deep.equal(b);
+        expect(formatter.callCount).to.equal(2);
+        await load('first');
+        expect(formatter.callCount).to.equal(3);
+        expect(query.callCount).to.equal(7);
+    });
+
+    it('never shares a bypassed read or a custom hook', async () => {
+        const {ctx, api, formatter} = setup();
+        const plain = new AssetApi({args: ctx.coreArgs} as AtomicAssetsNamespace,
+            ctx.db as HTTPServer, 'Asset', 'atomicassets_assets_master', formatter);
+        await Promise.all([plain.getAssetsAction({}, ctx), plain.getAssetsAction({}, ctx)]);
+        ctx.cacheMissKey = 'same';
+        await Promise.all([api.getAssetsAction({}, ctx), api.getAssetsAction({}, ctx)]);
+        expect(formatter.callCount).to.equal(4);
+    });
+
+    it('keeps different ordered IDs separate and preserves missing IDs', async () => {
+        const {ctx, query, formatter} = setup();
+        const api = new AssetApi({args: ctx.coreArgs} as AtomicAssetsNamespace,
+            ctx.db as HTTPServer, 'Asset', 'atomicassets_assets_master', formatter);
+        const ids = [{asset_id: '42'}, {asset_id: '43'}];
+        let calls = 0;
+        query.callsFake(async (sql: string) => ({
+            rows: sql.includes('assets_master') ? [ids[0]] : (++calls === 1 ? ids : [...ids].reverse())
+        }));
+        const load = () => api.getAssetsAction({}, {...ctx, cacheMissKey: 'same'});
+        const [first, second] = await Promise.all([load(), load()]);
+        expect(first).to.deep.equal([{asset_id: '42', formatted: true}, '43']);
+        expect(second).to.deep.equal([...first].reverse());
+    });
+
+    it('releases failed reads and bounds followers on a single page', async () => {
+        const {ctx, query, formatter} = setup();
+        const api = new AssetApi({args: ctx.coreArgs} as AtomicAssetsNamespace,
+            ctx.db as HTTPServer, 'Asset', 'atomicassets_assets_master', formatter);
+        const load = () => api.getAssetsAction({}, {...ctx, cacheMissKey: 'same'});
+        query.withArgs(sinon.match(/FROM atomicassets_assets_master/)).onFirstCall().rejects(new Error('database'));
+        const failed = await Promise.allSettled([load(), load()]);
+        expect(failed.map(r => r.status)).to.deep.equal(['rejected', 'rejected']);
+        await Promise.all(Array.from({length: 10}, load));
+        expect(formatter.callCount).to.equal(2);
+    });
 });

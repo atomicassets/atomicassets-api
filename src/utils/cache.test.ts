@@ -95,6 +95,15 @@ describe('expressRedisCache', () => {
         sinon.restore();
     });
 
+    it('marks only regular GET misses for shared asset reads', async () => {
+        for (const method of ['POST', 'GET']) {
+            const req = Object.assign(makeReq(), {method});
+            const res = Object.assign(makeRes(), {locals: {} as Record<string, unknown>});
+            await runMiddleware(expressRedisCache(makeRedis() as never, 'test', 2)(), req, res, 'reply');
+            expect(!!res.locals.cacheMissKey).to.equal(method === 'GET');
+        }
+    });
+
     it('bypasses the cache for a client the predicate matches on req.ip', () => {
         const redis = makeRedis();
         const handler = expressRedisCache(redis as never, 'test-prefix', 60, (req) => req.ip === '127.0.0.1');

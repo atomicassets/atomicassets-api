@@ -69,6 +69,9 @@ export function expressRedisCache(
                 }
 
                 if (expire < Date.now()) {
+                    if (req.method === 'GET' && !options.urlHandler && !options.ignoreQueryString) {
+                        res.locals.cacheMissKey = key;
+                    }
                     const sendFn = res.send.bind(res);
                     const maxValueBytes = options.maxValueBytes ?? defaultMaxValueBytes;
 
