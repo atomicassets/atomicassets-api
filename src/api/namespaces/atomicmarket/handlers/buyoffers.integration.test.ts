@@ -19,6 +19,31 @@ describe('buy offer handler', () => {
     }
 
     describe('getBuyOffers', () => {
+        txit('counts only single assets with max_assets=1 and keeps bundles in the full list', async () => {
+            const single = await client.createBuyOffer({state: 0});
+            const bundle = await client.createBuyOffer({state: 0});
+            for (const [offer, index] of [[single, 1], [bundle, 1], [bundle, 2]] as const) {
+                const asset = await client.createAsset({owner: 'seller'});
+                await client.createBuyOfferAssets({asset_id: asset.asset_id, buyoffer_id: offer.buyoffer_id, index});
+            }
+
+            const ctx = getTestContext(client);
+            const pending = {state: '0', seller: 'seller'};
+            expect(Number(await getBuyOffersCountAction(pending, ctx))).to.equal(2);
+            expect(Number(await getBuyOffersCountAction({...pending, max_assets: '1'}, ctx))).to.equal(1);
+            expect(await getBuyOffersIds({...pending, state: '0,4'})).to.have.members([single.buyoffer_id, bundle.buyoffer_id]);
+        });
+
+        txit('keeps a burned asset offer in the invalid list and out of the pending count', async () => {
+            const offer = await client.createBuyOffer({state: 0});
+            const asset = await client.createAsset({owner: null});
+            await client.createBuyOfferAssets({asset_id: asset.asset_id, buyoffer_id: offer.buyoffer_id});
+
+            const ctx = getTestContext(client);
+            expect(Number(await getBuyOffersCountAction({state: '0', seller: 'seller'}, ctx))).to.equal(0);
+            expect(await getBuyOffersIds({state: '4'})).to.deep.equal([offer.buyoffer_id]);
+            expect(await getBuyOffersIds({state: '0,4'})).to.deep.equal([offer.buyoffer_id]);
+        });
 
         // The listing's own copy of the name sort expression carries the four
         // layers formatAsset merges, so an asset named only through its

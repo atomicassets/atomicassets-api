@@ -596,7 +596,7 @@ export async function buildBuyofferFilter(values: FilterValues, query: QueryBuil
                         SELECT * FROM atomicmarket_buyoffers_assets buyoffer_asset, atomicassets_assets asset
                         WHERE asset.contract = buyoffer_asset.assets_contract AND asset.asset_id = buyoffer_asset.asset_id AND
                             buyoffer_asset.market_contract = listing.market_contract AND buyoffer_asset.buyoffer_id = listing.buyoffer_id AND
-                            asset.owner != listing.seller
+                            asset.owner IS DISTINCT FROM listing.seller
                     )
                 )`);
         }
@@ -620,7 +620,7 @@ export async function buildBuyofferFilter(values: FilterValues, query: QueryBuil
                         SELECT * FROM atomicmarket_buyoffers_assets buyoffer_asset, atomicassets_assets asset
                         WHERE asset.contract = buyoffer_asset.assets_contract AND asset.asset_id = buyoffer_asset.asset_id AND
                             buyoffer_asset.market_contract = listing.market_contract AND buyoffer_asset.buyoffer_id = listing.buyoffer_id AND
-                            asset.owner != listing.seller
+                            asset.owner IS DISTINCT FROM listing.seller
                     )
                 )`);
         }
