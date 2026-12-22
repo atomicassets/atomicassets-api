@@ -20,6 +20,10 @@ export default class Api {
         this.server = new HTTPServer(config, connection, httpMetrics);
     }
 
+    get queryPool() {
+        return this.server.database;
+    }
+
     async listen(): Promise<void> {
         for (const namespace of this.namespaces) {
             await namespace.init();

@@ -1,4 +1,5 @@
 import {Gauge, Registry} from 'prom-client';
+import type {Pool} from 'pg';
 import ConnectionManager from '../connections/manager';
 import logger from '../utils/winston';
 
@@ -16,6 +17,7 @@ interface IMetrics {
 }
 
 export interface ICollectOptions {
+    queryPool?: Pick<Pool, 'totalCount' | 'waitingCount' | 'idleCount'>;
     psql_connection?: boolean;
     redis_connection?: boolean;
     psql_pool?: boolean;
@@ -168,16 +170,10 @@ export class MetricsCollectorHandler {
     private async collectPoolClientsCount(): Promise<void> {
         if (this.collectFrom.psql_pool === false) return Promise.resolve();
 
-        return new Promise((res) => {
-            this.metrics.psql_pool_clients_total_count
-                .labels(this.process, this.hostname).set(this.connections.database.pool.totalCount);
-            this.metrics.psql_pool_clients_waiting_count
-                .labels(this.process, this.hostname).set(this.connections.database.pool.waitingCount);
-            this.metrics.psql_pool_clients_idle_count
-                .labels(this.process, this.hostname).set(this.connections.database.pool.idleCount);
-
-            res();
-        });
+        const pool = this.collectFrom.queryPool ?? this.connections.database.pool;
+        this.metrics.psql_pool_clients_total_count.labels(this.process, this.hostname).set(pool.totalCount);
+        this.metrics.psql_pool_clients_waiting_count.labels(this.process, this.hostname).set(pool.waitingCount);
+        this.metrics.psql_pool_clients_idle_count.labels(this.process, this.hostname).set(pool.idleCount);
     }
 
     private async collectRedisState(): Promise<void> {
