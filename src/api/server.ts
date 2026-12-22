@@ -23,6 +23,7 @@ import swagger from 'swagger-ui-express';
 import {getOpenApiDescription, LogSchema} from './docs';
 import {resolveTrustProxy, respondApiError} from './utils';
 import {ActionHandler, ActionHandlerContext} from './actionhandler';
+import {QueueFullError} from './response-queue';
 import {ApiNamespace} from './namespaces/interfaces';
 import {mergeRequestData} from './namespaces/utils';
 import {Send} from 'express-serve-static-core';
@@ -246,6 +247,7 @@ class WebServer {
         const server = this.server;
 
         return async (req: express.Request, res: express.Response): Promise<void> => {
+            let settle: (() => void) | undefined;
             try {
                 if (res.destroyed) return;
                 const params = mergeRequestData(req);
@@ -256,6 +258,9 @@ class WebServer {
                     db: server,
                     coreArgs: core.args,
                     isDisconnected: () => res.destroyed,
+                    acquireResponse: async queue => {
+                        settle = await queue.acquire(res);
+                    },
                     cacheMissKey: res.locals?.cacheMissKey
                 };
 
@@ -271,8 +276,10 @@ class WebServer {
                 res.json({success: true, data: result, query_time: Date.now()});
             } catch (error) {
                 if (res.destroyed) return;
+                if (error instanceof QueueFullError) res.set('Retry-After', '1');
                 respondApiError(res, error);
             } finally {
+                settle?.();
                 if (res.destroyed) res.locals?.billExecutionTime?.();
             }
         };

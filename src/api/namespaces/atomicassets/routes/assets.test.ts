@@ -1,6 +1,11 @@
 import 'mocha';
 import {expect} from 'chai';
 import sinon from 'sinon';
+import express from 'express';
+import supertest from 'supertest';
+import {EventEmitter} from 'events';
+import ConnectionManager from '../../../../connections/manager';
+import {IServerConfig} from '../../../../types/config';
 import {HTTPServer} from '../../../server';
 import {AtomicAssetsContext, AtomicAssetsNamespace} from '../index';
 import {AssetApi} from './assets';
@@ -25,6 +30,78 @@ function setup(counter = '3', enabled = true, assets = [{asset_id: '42'}]) {
 }
 
 describe('AtomicAssets listing count responses', () => {
+    it('rejects excess large pages without caching and serves small pages during overload', async () => {
+        const redis = {get: sinon.stub().resolves(null), set: sinon.stub().resolves(), expire: sinon.stub().resolves()};
+        const connection = {
+            database: {createPool: () => ({})},
+            redis: {ioRedis: redis},
+            chain: {name: 'test', rpc: {get_info: () => new Promise(() => {})}}
+        } as unknown as ConnectionManager;
+        const server = new HTTPServer({cache_life: 2} as IServerConfig, connection);
+        const rows = Array.from({length: 101}, (_, i) => ({asset_id: String(i + 1)}));
+        const {ctx, query, formatter} = setup('0', true, rows);
+        sinon.stub(server, 'query').callsFake(query);
+        const api = new AssetApi({args: ctx.coreArgs} as AtomicAssetsNamespace,
+            server, 'Asset', 'atomicassets_assets_master', formatter);
+        const docs = api.multipleAssetEndpoints(server.web.express);
+        const request = supertest(server.web.express);
+        const responses = Array.from({length: 10}, () => new EventEmitter() as express.Response);
+        const slots = responses.map(res => api['largePages'].acquire(res));
+        try {
+            expect(docs.paths['/v1/assets'].get.responses['503'].headers['Retry-After'].schema.example).to.equal(1);
+            const busy = await request.get('/v1/assets?limit=101').expect(503).expect('Retry-After', '1');
+            expect(busy.body).to.deep.equal({success: false, message: 'Too many large asset requests. Retry in one second.'});
+            expect(query.callCount).to.equal(1);
+            expect(redis.set.called).to.equal(false);
+            rows.pop();
+            const small = await request.get('/v1/assets?limit=100').expect(200);
+            expect(small.body.data).to.have.length(100);
+            expect(redis.set.calledOnce).to.equal(true);
+        } finally {
+            for (const [i, res] of responses.entries()) {
+                (await slots[i])?.();
+                res.emit('finish');
+            }
+            server.socket.io.close();
+        }
+    });
+
+    it('releases both response slots after errors', async () => {
+        const connection = {
+            database: {createPool: () => ({})},
+            redis: {ioRedis: {}},
+            chain: {name: 'test', rpc: {get_info: () => new Promise(() => {})}}
+        } as unknown as ConnectionManager;
+        const server = new HTTPServer({} as IServerConfig, connection);
+        const rows = Array.from({length: 101}, (_, i) => ({asset_id: String(i + 1)}));
+        const {ctx, query, formatter} = setup('0', true, rows);
+        query.onCall(1).rejects(new Error('Query read timeout'));
+        query.onCall(3).rejects(new Error('Query read timeout'));
+        sinon.stub(server, 'query').callsFake(query);
+        const api = new AssetApi({args: ctx.coreArgs} as AtomicAssetsNamespace,
+            server, 'Asset', 'atomicassets_assets_master', formatter);
+        api.multipleAssetEndpoints(server.web.express);
+        const request = supertest(server.web.express);
+        try {
+            await request.get('/v1/assets?limit=101').expect(408);
+            await request.get('/v1/assets?limit=101').expect(408);
+            await request.get('/v1/assets?limit=101').expect(200);
+        } finally {
+            server.socket.io.close();
+        }
+    });
+
+    it('skips hydration after disconnect during queue admission', async () => {
+        const rows = Array.from({length: 101}, (_, i) => ({asset_id: String(i + 1)}));
+        const {api, ctx, query} = setup('0', true, rows);
+        let closed = false;
+        ctx.acquireResponse = async () => { closed = true; };
+        ctx.isDisconnected = () => closed;
+        await api.getAssetsAction({limit: '101'}, ctx);
+        expect(closed).to.equal(true);
+        expect(query.calledOnce).to.equal(true);
+    });
+
     for (const {name, enabled, params, sql} of [
         {name: 'aggregate', enabled: true, params: {}, sql: /FROM atomicassets_asset_counts ac/},
         {name: 'disabled aggregate', enabled: false, params: {}, sql: /SELECT COUNT\(\*\)/},

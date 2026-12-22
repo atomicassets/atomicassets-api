@@ -26,9 +26,11 @@ import ApiNotificationReceiver from '../../../notification';
 import { NotificationData } from '../../../../filler/notifier';
 import { getAssetLogsAction, getAssetsCountAction, getAssetStatsAction, getRawAssetsAction } from '../handlers/assets';
 import { ApiError } from '../../../error';
+import { ResponseQueue } from '../../../response-queue';
 import { filterQueryArgs } from '../../validation';
 
 export class AssetApi {
+    private readonly largePages = new ResponseQueue();
     private readonly pending = new Map<string, {
         rows: Promise<any[]>, followers: number, reply: {body?: Buffer}
     }>();
@@ -46,6 +48,11 @@ export class AssetApi {
         const assetIDs = await getRawAssetsAction(params, ctx);
         if (!Array.isArray(assetIDs) || ctx.isDisconnected?.()) {
             return assetIDs;
+        }
+
+        if (assetIDs.length > 100 && ctx.acquireResponse) {
+            await ctx.acquireResponse(this.largePages);
+            if (ctx.isDisconnected?.()) return;
         }
 
         const hydrate = () => fillAssets(
@@ -81,6 +88,12 @@ export class AssetApi {
 
     multipleAssetEndpoints(router: express.Router): any {
         const {caching, returnAsJSON} = this.server.web;
+        const responses = getOpenAPI3Responses([200, 500], {type: 'array', items: {'$ref': '#/components/schemas/' + this.schema}});
+        responses['503'] = {
+            ...responses['500'],
+            description: 'The queue for large asset pages is full or the wait expired.',
+            headers: {'Retry-After': {description: 'Seconds before retrying.', schema: {type: 'integer', example: 1}}}
+        };
 
         router.all('/v1/assets', caching(), returnAsJSON(this.getAssetsAction, this.core));
         router.all('/v1/assets/_count', caching(), returnAsJSON(getAssetsCountAction, this.core));
@@ -118,7 +131,7 @@ export class AssetApi {
                                 }
                             }
                         ],
-                        responses: getOpenAPI3Responses([200, 500], {type: 'array', items: {'$ref': '#/components/schemas/' + this.schema}})
+                        responses
                     }
                 }
             }
