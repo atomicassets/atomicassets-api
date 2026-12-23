@@ -12,7 +12,8 @@ import {
     LogAuctionStartActionData,
     LogNewAuctionActionData, LogNewBuyofferActionData, LogNewSaleActionData, LogSaleStartActionData, PurchaseSaleActionData,
     LogRoyaltyAttributeActionData, LogRoyaltyDustActionData, LogRoyaltyFoundActionData, LogRoyaltyTemplateActionData,
-    MigrateBalanceActionData, SetDefaultMarketCreatorActionData
+    MigrateBalanceActionData, SetDefaultMarketCreatorActionData,
+    UpdateConfigTokenActionData, RefundBalanceActionData, FreezeTokenActionData
 } from '../types/actions';
 import { resolveSettlement } from './royalties';
 
@@ -245,6 +246,27 @@ export function logProcessor(core: AtomicMarketHandler, processor: DataProcessor
     destructors.push(processor.onActionTrace(
         contract, 'migratebal',
         async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<MigrateBalanceActionData>): Promise<void> => {
+            await db.logTrace(block, tx, trace, trace.act.data);
+        }, AtomicMarketUpdatePriority.LOGS.valueOf()
+    ));
+
+    destructors.push(processor.onActionTrace(
+        contract, 'updconftoken',
+        async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<UpdateConfigTokenActionData>): Promise<void> => {
+            await db.logTrace(block, tx, trace, trace.act.data);
+        }, AtomicMarketUpdatePriority.LOGS.valueOf()
+    ));
+
+    destructors.push(processor.onActionTrace(
+        contract, 'refundbal',
+        async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<RefundBalanceActionData>): Promise<void> => {
+            await db.logTrace(block, tx, trace, trace.act.data);
+        }, AtomicMarketUpdatePriority.LOGS.valueOf()
+    ));
+
+    destructors.push(processor.onActionTrace(
+        contract, 'freezetoken',
+        async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<FreezeTokenActionData>): Promise<void> => {
             await db.logTrace(block, tx, trace, trace.act.data);
         }, AtomicMarketUpdatePriority.LOGS.valueOf()
     ));

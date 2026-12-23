@@ -41,30 +41,46 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 }, ['market_contract']);
             }
 
-            // Catalog rows outlive removal from config, and init() seeds them from
-            // current RPC state before historical replay. Re-additions can therefore
-            // already exist; retain those rows just as startup seeding does.
-            if (core.config.supported_tokens.length !== delta.value.supported_tokens.length) {
-                const tokens = core.config.supported_tokens.map(row => row.token_symbol.split(',')[1]);
+            // Reconcile supported_tokens against stored catalog rows on every delta so
+            // in-place updconftoken swaps and remove-then-re-add contract changes go
+            // through reversible db.update() without losing rollback history.
+            const prevTokens = new Map(
+                core.config.supported_tokens.map(row => [row.token_symbol.split(',')[1], row])
+            );
+            const storedTokensQuery = await db.query(
+                'SELECT token_symbol, token_contract FROM atomicmarket_tokens WHERE market_contract = $1',
+                [core.args.atomicmarket_account]
+            );
+            const storedTokens = new Map<string, string>(
+                storedTokensQuery.rows.map(row => [row.token_symbol, row.token_contract])
+            );
+            const nextSymbols = new Set<string>();
 
-                for (const token of delta.value.supported_tokens) {
-                    const index = tokens.indexOf(token.token_symbol.split(',')[1]);
+            for (const token of delta.value.supported_tokens) {
+                const [precision, symbolCode] = token.token_symbol.split(',');
+                nextSymbols.add(symbolCode);
+                const storedContract = storedTokens.get(symbolCode);
 
-                    if (index === -1) {
-                        await db.insert('atomicmarket_tokens', {
-                            market_contract: core.args.atomicmarket_account,
-                            token_contract: token.token_contract,
-                            token_symbol: token.token_symbol.split(',')[1],
-                            token_precision: token.token_symbol.split(',')[0]
-                        }, ['market_contract', 'token_symbol'], true, true, 'nothing');
-                    } else {
-                        tokens.splice(index, 1);
-                    }
+                if (typeof storedContract === 'undefined') {
+                    await db.insert('atomicmarket_tokens', {
+                        market_contract: core.args.atomicmarket_account,
+                        token_contract: token.token_contract,
+                        token_symbol: symbolCode,
+                        token_precision: precision
+                    }, ['market_contract', 'token_symbol'], true, true, 'nothing');
+                } else if (storedContract !== token.token_contract) {
+                    await db.update('atomicmarket_tokens', {
+                        token_contract: token.token_contract
+                    }, {
+                        str: 'market_contract = $1 AND token_symbol = $2',
+                        values: [core.args.atomicmarket_account, symbolCode]
+                    }, ['market_contract', 'token_symbol']);
                 }
+            }
 
-                if (tokens.length > 0) {
-                    logger.warn('AtomicMarket: ' + tokens.length + ' supported token(s) removed from config: ' + tokens.join(', '));
-                }
+            const removedTokens = [...prevTokens.keys()].filter(symbolCode => !nextSymbols.has(symbolCode));
+            if (removedTokens.length > 0) {
+                logger.warn('AtomicMarket: ' + removedTokens.length + ' supported token(s) removed from config: ' + removedTokens.join(', '));
             }
 
             if (core.config.supported_symbol_pairs.length !== delta.value.supported_symbol_pairs.length) {
@@ -155,6 +171,12 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 return;
             }
 
+            const tokensQuery = await db.query(
+                'SELECT token_contract, token_symbol, token_precision ' +
+                'FROM atomicmarket_tokens WHERE market_contract = $1',
+                [core.args.atomicmarket_account]
+            );
+
             const row = query.rows[0];
 
             core.config = {
@@ -165,7 +187,11 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 minimum_auction_duration: row.minimum_auction_duration,
                 maximum_auction_duration: row.maximum_auction_duration,
                 minimum_bid_increase: row.minimum_bid_increase,
-                auction_reset_duration: row.auction_reset_duration
+                auction_reset_duration: row.auction_reset_duration,
+                supported_tokens: tokensQuery.rows.map(tokenRow => ({
+                    token_contract: tokenRow.token_contract,
+                    token_symbol: tokenRow.token_precision + ',' + tokenRow.token_symbol
+                }))
             };
 
             core.v2MarkerBlock = row.v2_marker_block === null || typeof row.v2_marker_block === 'undefined'

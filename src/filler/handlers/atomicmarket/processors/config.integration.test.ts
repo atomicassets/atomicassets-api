@@ -270,3 +270,223 @@ describe('configProcessor v2 legacy bundle marker', () => {
         expect(core.v2MarkerBlock).to.equal(flipBlock);
     });
 });
+
+describe('configProcessor supported_tokens contract updates', () => {
+    let client: Client;
+    let processor: DataProcessor;
+    let db: ContractDBTransaction;
+    let destroyProcessor: () => any;
+
+    before(async () => {
+        const ctx = createProcessorTestContext();
+        client = ctx.client;
+        await client.connect();
+    });
+
+    after(async () => {
+        await client.end();
+    });
+
+    beforeEach(async () => {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+        processor = new DataProcessor(ProcessingState.HEAD, createMockModuleLoader());
+        db = createTestTransaction(client);
+        destroyProcessor = null;
+    });
+
+    afterEach(async () => {
+        if (destroyProcessor) {
+            destroyProcessor();
+        }
+        await client.query('ROLLBACK');
+    });
+
+    async function readTokens(): Promise<any[]> {
+        const result = await db.query(
+            'SELECT token_contract, token_symbol, token_precision FROM atomicmarket_tokens ' +
+                'WHERE market_contract = $1 ORDER BY token_symbol',
+            [MARKET_CONTRACT]
+        );
+        return result.rows;
+    }
+
+    for (const buffered of [false, true]) {
+        it(`updates token_contract in place when supported_tokens length is unchanged (${buffered ? 'buffered' : 'direct'})`, async () => {
+            await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+            const before = {
+                ...createConfigValue('1.3.4'),
+                supported_tokens: [
+                    { token_contract: 'eosio.token', token_symbol: '4,XPR' },
+                    { token_contract: 'tokencreate', token_symbol: '8,CYPHR' },
+                ],
+            };
+            const after = {
+                ...createConfigValue('1.3.4'),
+                supported_tokens: [
+                    { token_contract: 'eosio.token', token_symbol: '4,XPR' },
+                    { token_contract: 'cyphrcoin', token_symbol: '8,CYPHR' },
+                ],
+            };
+            const core = createMockCore('1.3.4', null);
+            core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [before] }) } } };
+            await AtomicMarketHandler.prototype.init.call(core, client as any);
+            if (buffered) db.enableWriteBuffer();
+            destroyProcessor = configProcessor(core, processor);
+
+            await processContractRow(processor, db, createBlock(), createContractRow(MARKET_CONTRACT, 'config', after, true));
+
+            expect(await readTokens()).to.deep.equal([
+                { token_contract: 'cyphrcoin', token_symbol: 'CYPHR', token_precision: 8 },
+                { token_contract: 'eosio.token', token_symbol: 'XPR', token_precision: 4 },
+            ]);
+            expect(core.config.supported_tokens).to.deep.equal(after.supported_tokens);
+        });
+    }
+
+    it('reconciles token_contract during fresh startup seeding when a catalog row already exists', async () => {
+        await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query(
+            'INSERT INTO atomicmarket_tokens (market_contract, token_contract, token_symbol, token_precision) ' +
+                'VALUES ($1, $2, $3, $4)',
+            [MARKET_CONTRACT, 'tokencreate', 'CYPHR', 8]
+        );
+        const head = {
+            ...createConfigValue('1.3.4'),
+            supported_tokens: [{ token_contract: 'cyphrcoin', token_symbol: '8,CYPHR' }],
+        };
+        const core = createMockCore('1.3.4', null);
+        core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [head] }) } } };
+
+        await AtomicMarketHandler.prototype.init.call(core, client as any);
+
+        expect(await readTokens()).to.deep.equal([
+            { token_contract: 'cyphrcoin', token_symbol: 'CYPHR', token_precision: 8 },
+        ]);
+    });
+
+    it('reverts token_contract on fork rollback, reloads core.config.supported_tokens, and applies the canonical swap', async () => {
+        await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+        const initial = {
+            ...createConfigValue('1.3.4'),
+            supported_tokens: [
+                { token_contract: 'eosio.token', token_symbol: '4,XPR' },
+                { token_contract: 'tokencreate', token_symbol: '8,CYPHR' },
+            ],
+        };
+        const swapped = {
+            ...createConfigValue('1.3.4'),
+            supported_tokens: [
+                { token_contract: 'eosio.token', token_symbol: '4,XPR' },
+                { token_contract: 'cyphrcoin', token_symbol: '8,CYPHR' },
+            ],
+        };
+        const core = createMockCore('1.3.4', null);
+        core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [initial] }) } } };
+        const orphanedBlock = createBlock();
+        const canonicalBlock = createBlock();
+
+        try {
+            await AtomicMarketHandler.prototype.init.call(core, client as any);
+            db = createTestTransaction(client, READER_NAME, orphanedBlock.block_num);
+            destroyProcessor = configProcessor(core, processor);
+
+            await processContractRow(processor, db, orphanedBlock, createContractRow(MARKET_CONTRACT, 'config', swapped, true));
+            expect(await readTokens()).to.deep.equal([
+                { token_contract: 'cyphrcoin', token_symbol: 'CYPHR', token_precision: 8 },
+                { token_contract: 'eosio.token', token_symbol: 'XPR', token_precision: 4 },
+            ]);
+
+            await db.rollbackReversibleBlocks(orphanedBlock.block_num);
+            await processor.notifyFork(db);
+
+            expect(await readTokens()).to.deep.equal([
+                { token_contract: 'eosio.token', token_symbol: 'XPR', token_precision: 4 },
+                { token_contract: 'tokencreate', token_symbol: 'CYPHR', token_precision: 8 },
+            ].sort((a, b) => a.token_symbol.localeCompare(b.token_symbol)));
+            expect(core.config.supported_tokens.find((t: any) => t.token_symbol === '8,CYPHR')).to.deep.equal({
+                token_contract: 'tokencreate',
+                token_symbol: '8,CYPHR',
+            });
+
+            // Now the canonical swap arrives and must apply rather than being skipped as a no-op.
+            db = createTestTransaction(client, READER_NAME, canonicalBlock.block_num);
+            await processContractRow(processor, db, canonicalBlock, createContractRow(MARKET_CONTRACT, 'config', swapped, true));
+
+            expect(await readTokens()).to.deep.equal([
+                { token_contract: 'cyphrcoin', token_symbol: 'CYPHR', token_precision: 8 },
+                { token_contract: 'eosio.token', token_symbol: 'XPR', token_precision: 4 },
+            ]);
+        } finally {
+            await client.query('COMMIT');
+            await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+            await client.query('DELETE FROM reversible_blocks WHERE reader = $1', [READER_NAME]);
+            await client.query('BEGIN');
+        }
+    });
+
+    it('updates token_contract reversibly when a removed symbol is re-added under a new contract', async () => {
+        await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+        const initial = {
+            ...createConfigValue('1.3.4'),
+            supported_tokens: [
+                { token_contract: 'eosio.token', token_symbol: '4,XPR' },
+                { token_contract: 'tokencreate', token_symbol: '8,CYPHR' },
+            ],
+        };
+        const removed = {
+            ...createConfigValue('1.3.4'),
+            supported_tokens: [{ token_contract: 'eosio.token', token_symbol: '4,XPR' }],
+        };
+        const readded = {
+            ...createConfigValue('1.3.4'),
+            supported_tokens: [
+                { token_contract: 'eosio.token', token_symbol: '4,XPR' },
+                { token_contract: 'cyphrcoin', token_symbol: '8,CYPHR' },
+            ],
+        };
+        const core = createMockCore('1.3.4', null);
+        core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [initial] }) } } };
+        const removeBlock = createBlock();
+        const readdBlock = createBlock();
+
+        try {
+            await AtomicMarketHandler.prototype.init.call(core, client as any);
+            db = createTestTransaction(client, READER_NAME, removeBlock.block_num);
+            destroyProcessor = configProcessor(core, processor);
+
+            await processContractRow(processor, db, removeBlock, createContractRow(MARKET_CONTRACT, 'config', removed, true));
+            expect(await readTokens()).to.deep.equal([
+                { token_contract: 'eosio.token', token_symbol: 'XPR', token_precision: 4 },
+                { token_contract: 'tokencreate', token_symbol: 'CYPHR', token_precision: 8 },
+            ].sort((a, b) => a.token_symbol.localeCompare(b.token_symbol)));
+
+            db = createTestTransaction(client, READER_NAME, readdBlock.block_num);
+            await processContractRow(processor, db, readdBlock, createContractRow(MARKET_CONTRACT, 'config', readded, true));
+            expect(await readTokens()).to.deep.equal([
+                { token_contract: 'cyphrcoin', token_symbol: 'CYPHR', token_precision: 8 },
+                { token_contract: 'eosio.token', token_symbol: 'XPR', token_precision: 4 },
+            ]);
+
+            await db.rollbackReversibleBlocks(readdBlock.block_num);
+            await processor.notifyFork(db);
+            expect(await readTokens()).to.deep.equal([
+                { token_contract: 'eosio.token', token_symbol: 'XPR', token_precision: 4 },
+                { token_contract: 'tokencreate', token_symbol: 'CYPHR', token_precision: 8 },
+            ].sort((a, b) => a.token_symbol.localeCompare(b.token_symbol)));
+        } finally {
+            await client.query('COMMIT');
+            await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+            await client.query('DELETE FROM reversible_blocks WHERE reader = $1', [READER_NAME]);
+            await client.query('BEGIN');
+        }
+    });
+});
