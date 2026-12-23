@@ -170,3 +170,18 @@ export type MigrateBalanceActionData = {
     from: string,
     to: string
 };
+
+export type UpdateConfigTokenActionData = {
+    token_contract: string,
+    token_symbol: string
+};
+
+export type RefundBalanceActionData = {
+    owner: string,
+    token_symbol: string
+};
+
+export type FreezeTokenActionData = {
+    token_symbol: string,
+    frozen: boolean
+};

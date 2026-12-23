@@ -10,6 +10,20 @@ order; the entry is the editorial text of the version's GitHub Release. The 1.7
 maintenance line continues in `CHANGELOG.md` on the `release/1.7` branch. This
 project follows semantic versioning.
 
+## [2.8.2]
+
+The AtomicMarket filler tracks in-place supported-token contract updates and logs the token-update, deposit-freeze, and balance-refund actions.
+
+### Upgrading
+
+- Image `ghcr.io/atomicassets/atomicassets-api:2.8.2`. The `2.8` and `latest` tags move to it.
+- No migration or configuration change is required.
+
+### Features
+
+- The AtomicMarket filler updates `atomicmarket_tokens.token_contract` reversibly when an on-chain `config` delta changes the contract of an existing supported token symbol, reloads `supported_tokens` from Postgres on fork rollback so a canonical swap applies cleanly, and reconciles `token_contract` on conflict during fresh-database seeding. (#271)
+- The AtomicMarket log processor records `updconftoken`, `refundbal`, and `freezetoken` action traces. (#271)
+
 ## [2.8.1]
 
 Buy offer counts and lists now agree when an asset has been burned.

@@ -788,11 +788,13 @@ export default class AtomicMarketHandler extends ContractHandler {
                 ]
             );
 
-            // Seed supported tokens from chain config
+            // Seed supported tokens from chain config, updating token_contract if
+            // a pre-existing catalog row predates an on-chain updconftoken swap.
             for (const token of config.supported_tokens) {
                 await client.query(
                     'INSERT INTO atomicmarket_tokens (market_contract, token_contract, token_symbol, token_precision) ' +
-                    'VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+                    'VALUES ($1, $2, $3, $4) ' +
+                    'ON CONFLICT (market_contract, token_symbol) DO UPDATE SET token_contract = EXCLUDED.token_contract',
                     [
                         this.args.atomicmarket_account,
                         token.token_contract,
