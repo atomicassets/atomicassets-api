@@ -235,6 +235,28 @@ COMMIT;
 Run it with `psql <your connection options> -X -v ON_ERROR_STOP=1 -f` and the
 file you saved the block in. The table statements are idempotent.
 
+### 2.0.14 adds royalty recipient GIN indexes
+
+A chain that runs no `atomicmarket` handler needs no action. The version only
+advances `dbinfo` there.
+
+A chain that runs the handler builds three `jsonb_path_ops` GIN indexes in
+`definitions/migrations/2.0.14/atomicmarket-deferred.sql` (`CONCURRENTLY`,
+outside the migration transaction) on `atomicmarket_royalties_config(founders)`,
+`atomicmarket_royalties_templates(recipients)`, and
+`atomicmarket_royalties_attributes(recipients)` to back
+`/v1/royalties/accounts/:account/collections`. The API server keeps serving
+throughout, and on chains without populated v2 royalty rules the builds take
+milliseconds. Pre-build them with the statements in
+`definitions/migrations/2.0.14/atomicmarket-deferred.sql` to remove boot wait
+on populated chains.
+
+A database that holds `atomicmarket_*` tables while no reader configures the
+handler never runs `atomicmarket-deferred.sql`. Before adding an `atomicmarket`
+reader there, run the three `CREATE INDEX CONCURRENTLY IF NOT EXISTS`
+statements from `definitions/migrations/2.0.14/atomicmarket-deferred.sql` by
+hand.
+
 ### From 1.3.x, hours
 
 The chain rebuilds indexes on the largest tables in the schema. The heaviest are
