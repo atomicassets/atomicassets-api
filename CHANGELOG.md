@@ -12,7 +12,7 @@ project follows semantic versioning.
 
 ## [2.8.2]
 
-The AtomicMarket filler tracks in-place supported-token contract updates and logs the token-update, deposit-freeze, and balance-refund actions.
+The AtomicMarket filler tracks in-place supported-token contract updates, reconciles removed or updated delphioracle symbol pairs, and logs the new contract administration and royalty-recipient actions.
 
 ### Upgrading
 
@@ -22,7 +22,8 @@ The AtomicMarket filler tracks in-place supported-token contract updates and log
 ### Features
 
 - The AtomicMarket filler updates `atomicmarket_tokens.token_contract` reversibly when an on-chain `config` delta changes the contract of an existing supported token symbol, reloads `supported_tokens` from Postgres on fork rollback so a canonical swap applies cleanly, and reconciles `token_contract` on conflict during fresh-database seeding. (#271)
-- The AtomicMarket log processor records `updconftoken`, `refundbal`, and `freezetoken` action traces. (#271)
+- The AtomicMarket filler reversibly deletes removed `atomicmarket_symbol_pairs` rows and updates changed pair mappings on `config` deltas (including `deldelphi`), reloads `supported_symbol_pairs` from Postgres on fork rollback, and reconciles pair mappings on conflict during fresh-database seeding.
+- The AtomicMarket log processor records `updconftoken`, `refundbal`, `freezetoken`, `deldelphi`, `regroyrecv`, and `delroyrecv` action traces. (#271)
 
 ## [2.8.1]
 

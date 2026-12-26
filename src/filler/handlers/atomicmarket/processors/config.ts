@@ -83,30 +83,53 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 logger.warn('AtomicMarket: ' + removedTokens.length + ' supported token(s) removed from config: ' + removedTokens.join(', '));
             }
 
-            if (core.config.supported_symbol_pairs.length !== delta.value.supported_symbol_pairs.length) {
-                const pairs = core.config.supported_symbol_pairs.map(
-                    row => row.listing_symbol.split(',')[1] + ':' + row.settlement_symbol.split(',')[1]
-                );
+            // Reconcile supported_symbol_pairs against stored rows on every delta so
+            // adddelphi, deldelphi removals, and pair-mapping updates stay reversible.
+            const storedPairsQuery = await db.query(
+                'SELECT listing_symbol, settlement_symbol, delphi_contract, delphi_pair_name, invert_delphi_pair ' +
+                'FROM atomicmarket_symbol_pairs WHERE market_contract = $1',
+                [core.args.atomicmarket_account]
+            );
+            const storedPairs = new Map<string, {
+                listing_symbol: string,
+                settlement_symbol: string,
+                delphi_contract: string,
+                delphi_pair_name: string,
+                invert_delphi_pair: boolean
+            }>(
+                storedPairsQuery.rows.map(row => [row.listing_symbol + ':' + row.settlement_symbol, row])
+            );
+            const nextPairKeys = new Set<string>();
 
-                for (const pair of delta.value.supported_symbol_pairs) {
-                    const index = pairs.indexOf(pair.listing_symbol.split(',')[1] + ':' + pair.settlement_symbol.split(',')[1]);
+            for (const pair of delta.value.supported_symbol_pairs) {
+                const listingSymbol = pair.listing_symbol.split(',')[1];
+                const settlementSymbol = pair.settlement_symbol.split(',')[1];
+                const key = listingSymbol + ':' + settlementSymbol;
+                nextPairKeys.add(key);
+                const storedPair = storedPairs.get(key);
 
-                    if (index === -1) {
-                        await db.insert('atomicmarket_symbol_pairs', {
-                            market_contract: core.args.atomicmarket_account,
-                            listing_symbol: pair.listing_symbol.split(',')[1],
-                            settlement_symbol: pair.settlement_symbol.split(',')[1],
-                            delphi_contract: delta.value.delphioracle_account,
-                            delphi_pair_name: pair.delphi_pair_name,
-                            invert_delphi_pair: pair.invert_delphi_pair
-                        }, ['market_contract', 'listing_symbol', 'settlement_symbol'], true, true, 'nothing');
-                    } else {
-                        pairs.splice(index, 1);
-                    }
-                }
-
-                if (pairs.length > 0) {
-                    logger.warn('AtomicMarket: ' + pairs.length + ' symbol pair(s) removed from config: ' + pairs.join(', '));
+                if (typeof storedPair === 'undefined') {
+                    await db.insert('atomicmarket_symbol_pairs', {
+                        market_contract: core.args.atomicmarket_account,
+                        listing_symbol: listingSymbol,
+                        settlement_symbol: settlementSymbol,
+                        delphi_contract: delta.value.delphioracle_account,
+                        delphi_pair_name: pair.delphi_pair_name,
+                        invert_delphi_pair: pair.invert_delphi_pair
+                    }, ['market_contract', 'listing_symbol', 'settlement_symbol'], true, true, 'nothing');
+                } else if (
+                    storedPair.delphi_contract !== delta.value.delphioracle_account ||
+                    storedPair.delphi_pair_name !== pair.delphi_pair_name ||
+                    Boolean(storedPair.invert_delphi_pair) !== Boolean(pair.invert_delphi_pair)
+                ) {
+                    await db.update('atomicmarket_symbol_pairs', {
+                        delphi_contract: delta.value.delphioracle_account,
+                        delphi_pair_name: pair.delphi_pair_name,
+                        invert_delphi_pair: pair.invert_delphi_pair
+                    }, {
+                        str: 'market_contract = $1 AND listing_symbol = $2 AND settlement_symbol = $3',
+                        values: [core.args.atomicmarket_account, listingSymbol, settlementSymbol]
+                    }, ['market_contract', 'listing_symbol', 'settlement_symbol']);
                 }
             }
 
@@ -152,6 +175,44 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
         }, AtomicMarketUpdatePriority.TABLE_CONFIG.valueOf()
     ));
 
+    // Delete symbol pairs removed by deldelphi after ACTION_UPDATE_SALE (+40)
+    // so sales settling earlier in the same db_group_blocks batch still join
+    // against atomicmarket_symbol_pairs before the pair disappears.
+    destructors.push(processor.onContractRow(
+        contract, 'config',
+        async (db: ContractDBTransaction, _block: ShipBlock, delta: EosioContractRow<ConfigTableRow>): Promise<void> => {
+            if (!delta.present) {
+                return;
+            }
+
+            const storedPairsQuery = await db.query(
+                'SELECT listing_symbol, settlement_symbol FROM atomicmarket_symbol_pairs WHERE market_contract = $1',
+                [core.args.atomicmarket_account]
+            );
+            const nextPairKeys = new Set<string>(
+                delta.value.supported_symbol_pairs.map(
+                    pair => pair.listing_symbol.split(',')[1] + ':' + pair.settlement_symbol.split(',')[1]
+                )
+            );
+            const removedPairs: string[] = [];
+
+            for (const storedPair of storedPairsQuery.rows) {
+                const key = storedPair.listing_symbol + ':' + storedPair.settlement_symbol;
+                if (!nextPairKeys.has(key)) {
+                    await db.delete('atomicmarket_symbol_pairs', {
+                        str: 'market_contract = $1 AND listing_symbol = $2 AND settlement_symbol = $3',
+                        values: [core.args.atomicmarket_account, storedPair.listing_symbol, storedPair.settlement_symbol]
+                    });
+                    removedPairs.push(key);
+                }
+            }
+
+            if (removedPairs.length > 0) {
+                logger.info('AtomicMarket: removed ' + removedPairs.length + ' symbol pair(s) from config: ' + removedPairs.join(', '));
+            }
+        }, AtomicMarketUpdatePriority.TABLE_CONFIG_CLEANUP.valueOf()
+    ));
+
     // A fork rollback restores atomicmarket_config from the reversible log and
     // stops there, so the handler's own copy of that row would keep the orphaned
     // branch's version and marker. Nothing later is guaranteed to correct them:
@@ -177,6 +238,12 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 [core.args.atomicmarket_account]
             );
 
+            const pairsQuery = await db.query(
+                'SELECT listing_symbol, settlement_symbol, delphi_pair_name, invert_delphi_pair ' +
+                'FROM atomicmarket_symbol_pairs WHERE market_contract = $1',
+                [core.args.atomicmarket_account]
+            );
+
             const row = query.rows[0];
 
             core.config = {
@@ -191,6 +258,12 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 supported_tokens: tokensQuery.rows.map(tokenRow => ({
                     token_contract: tokenRow.token_contract,
                     token_symbol: tokenRow.token_precision + ',' + tokenRow.token_symbol
+                })),
+                supported_symbol_pairs: pairsQuery.rows.map(pairRow => ({
+                    listing_symbol: 'X,' + pairRow.listing_symbol,
+                    settlement_symbol: 'X,' + pairRow.settlement_symbol,
+                    invert_delphi_pair: pairRow.invert_delphi_pair,
+                    delphi_pair_name: pairRow.delphi_pair_name
                 }))
             };
 

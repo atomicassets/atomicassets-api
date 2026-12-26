@@ -13,7 +13,8 @@ import {
     LogNewAuctionActionData, LogNewBuyofferActionData, LogNewSaleActionData, LogSaleStartActionData, PurchaseSaleActionData,
     LogRoyaltyAttributeActionData, LogRoyaltyDustActionData, LogRoyaltyFoundActionData, LogRoyaltyTemplateActionData,
     MigrateBalanceActionData, SetDefaultMarketCreatorActionData,
-    UpdateConfigTokenActionData, RefundBalanceActionData, FreezeTokenActionData
+    UpdateConfigTokenActionData, RefundBalanceActionData, FreezeTokenActionData,
+    DeleteDelphiPairActionData, RoyaltyRecipientActionData
 } from '../types/actions';
 import { resolveSettlement } from './royalties';
 
@@ -267,6 +268,27 @@ export function logProcessor(core: AtomicMarketHandler, processor: DataProcessor
     destructors.push(processor.onActionTrace(
         contract, 'freezetoken',
         async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<FreezeTokenActionData>): Promise<void> => {
+            await db.logTrace(block, tx, trace, trace.act.data);
+        }, AtomicMarketUpdatePriority.LOGS.valueOf()
+    ));
+
+    destructors.push(processor.onActionTrace(
+        contract, 'deldelphi',
+        async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<DeleteDelphiPairActionData>): Promise<void> => {
+            await db.logTrace(block, tx, trace, trace.act.data);
+        }, AtomicMarketUpdatePriority.LOGS.valueOf()
+    ));
+
+    destructors.push(processor.onActionTrace(
+        contract, 'regroyrecv',
+        async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<RoyaltyRecipientActionData>): Promise<void> => {
+            await db.logTrace(block, tx, trace, trace.act.data);
+        }, AtomicMarketUpdatePriority.LOGS.valueOf()
+    ));
+
+    destructors.push(processor.onActionTrace(
+        contract, 'delroyrecv',
+        async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<RoyaltyRecipientActionData>): Promise<void> => {
             await db.logTrace(block, tx, trace, trace.act.data);
         }, AtomicMarketUpdatePriority.LOGS.valueOf()
     ));
