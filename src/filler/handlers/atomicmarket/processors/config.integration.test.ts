@@ -14,7 +14,7 @@ import DataProcessor, { ProcessingState } from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
 import { ConfigTableRow } from '../types/tables';
 import { marketDissolvesBundles } from '../legacy-bundles';
-import AtomicMarketHandler from '../index';
+import AtomicMarketHandler, { AtomicMarketUpdatePriority } from '../index';
 
 const MARKET_CONTRACT = 'atomicmarket';
 const READER_NAME = 'test-reader';
@@ -483,6 +483,258 @@ describe('configProcessor supported_tokens contract updates', () => {
         } finally {
             await client.query('COMMIT');
             await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+            await client.query('DELETE FROM reversible_blocks WHERE reader = $1', [READER_NAME]);
+            await client.query('BEGIN');
+        }
+    });
+});
+
+describe('configProcessor supported_symbol_pairs reconciliation', () => {
+    let client: Client;
+    let processor: DataProcessor;
+    let db: ContractDBTransaction;
+    let destroyProcessor: () => any;
+
+    before(async () => {
+        const ctx = createProcessorTestContext();
+        client = ctx.client;
+        await client.connect();
+    });
+
+    after(async () => {
+        await client.end();
+    });
+
+    beforeEach(async () => {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+        processor = new DataProcessor(ProcessingState.HEAD, createMockModuleLoader());
+        db = createTestTransaction(client);
+        destroyProcessor = null;
+    });
+
+    afterEach(async () => {
+        if (destroyProcessor) {
+            destroyProcessor();
+        }
+        await client.query('ROLLBACK');
+    });
+
+    async function readPairs(): Promise<any[]> {
+        const result = await db.query(
+            'SELECT listing_symbol, settlement_symbol, delphi_contract, delphi_pair_name, invert_delphi_pair ' +
+                'FROM atomicmarket_symbol_pairs WHERE market_contract = $1 ORDER BY listing_symbol, settlement_symbol',
+            [MARKET_CONTRACT]
+        );
+        return result.rows;
+    }
+
+    for (const buffered of [false, true]) {
+        it(`deletes removed pairs on deldelphi while retaining remaining pairs (${buffered ? 'buffered' : 'direct'})`, async () => {
+            await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+            const before = {
+                ...createConfigValue('2.2.0'),
+                supported_symbol_pairs: [
+                    { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpusd', invert_delphi_pair: false },
+                    { listing_symbol: '2,EUR', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpeur', invert_delphi_pair: false },
+                ],
+            };
+            const after = {
+                ...createConfigValue('2.2.0'),
+                supported_symbol_pairs: [
+                    { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpusd', invert_delphi_pair: false },
+                ],
+            };
+            const core = createMockCore('2.2.0', null);
+            core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [before] }) } } };
+            await AtomicMarketHandler.prototype.init.call(core, client as any);
+            if (buffered) db.enableWriteBuffer();
+            destroyProcessor = configProcessor(core, processor);
+
+            await processContractRow(processor, db, createBlock(), createContractRow(MARKET_CONTRACT, 'config', after, true));
+
+            expect(await readPairs()).to.deep.equal([
+                {
+                    listing_symbol: 'USD',
+                    settlement_symbol: 'WAX',
+                    delphi_contract: 'delphioracle',
+                    delphi_pair_name: 'waxpusd',
+                    invert_delphi_pair: false,
+                },
+            ]);
+            expect(core.config.supported_symbol_pairs).to.deep.equal(after.supported_symbol_pairs);
+        });
+    }
+
+    for (const buffered of [false, true]) {
+        it(`updates pair mapping in place when supported_symbol_pairs length is unchanged (${buffered ? 'buffered' : 'direct'})`, async () => {
+            await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+            const before = {
+                ...createConfigValue('2.2.0'),
+                supported_symbol_pairs: [
+                    { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpusd', invert_delphi_pair: false },
+                ],
+            };
+            const after = {
+                ...createConfigValue('2.2.0'),
+                supported_symbol_pairs: [
+                    { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'usdwaxp', invert_delphi_pair: true },
+                ],
+            };
+            const core = createMockCore('2.2.0', null);
+            core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [before] }) } } };
+            await AtomicMarketHandler.prototype.init.call(core, client as any);
+            if (buffered) db.enableWriteBuffer();
+            destroyProcessor = configProcessor(core, processor);
+
+            await processContractRow(processor, db, createBlock(), createContractRow(MARKET_CONTRACT, 'config', after, true));
+
+            expect(await readPairs()).to.deep.equal([
+                {
+                    listing_symbol: 'USD',
+                    settlement_symbol: 'WAX',
+                    delphi_contract: 'delphioracle',
+                    delphi_pair_name: 'usdwaxp',
+                    invert_delphi_pair: true,
+                },
+            ]);
+        });
+    }
+
+    it('reconciles symbol pair mapping during fresh startup seeding when a pair row already exists', async () => {
+        await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query(
+            'INSERT INTO atomicmarket_symbol_pairs (market_contract, listing_symbol, settlement_symbol, delphi_contract, delphi_pair_name, invert_delphi_pair) ' +
+                'VALUES ($1, $2, $3, $4, $5, $6)',
+            [MARKET_CONTRACT, 'USD', 'WAX', 'delphioracle', 'oldpair', false]
+        );
+        const head = {
+            ...createConfigValue('2.2.0'),
+            supported_symbol_pairs: [
+                { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpusd', invert_delphi_pair: true },
+            ],
+        };
+        const core = createMockCore('2.2.0', null);
+        core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [head] }) } } };
+
+        await AtomicMarketHandler.prototype.init.call(core, client as any);
+
+        expect(await readPairs()).to.deep.equal([
+            {
+                listing_symbol: 'USD',
+                settlement_symbol: 'WAX',
+                delphi_contract: 'delphioracle',
+                delphi_pair_name: 'waxpusd',
+                invert_delphi_pair: true,
+            },
+        ]);
+    });
+
+    it('runs symbol pair deletion at TABLE_CONFIG_CLEANUP priority strictly after ACTION_UPDATE_SALE in the same batch', async () => {
+        await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+        const initial = {
+            ...createConfigValue('2.2.0'),
+            supported_symbol_pairs: [
+                { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpusd', invert_delphi_pair: false },
+            ],
+        };
+        const removed = {
+            ...createConfigValue('2.2.0'),
+            supported_symbol_pairs: [],
+        };
+        const core = createMockCore('2.2.0', null);
+        core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [initial] }) } } };
+        await AtomicMarketHandler.prototype.init.call(core, client as any);
+        destroyProcessor = configProcessor(core, processor);
+
+        let pairsSeenAtSaleUpdate = -1;
+        const removeHook = processor.onContractRow(
+            MARKET_CONTRACT,
+            'config',
+            async (tx: ContractDBTransaction) => {
+                const res = await tx.query(
+                    'SELECT COUNT(*)::int AS cnt FROM atomicmarket_symbol_pairs WHERE market_contract = $1',
+                    [MARKET_CONTRACT]
+                );
+                pairsSeenAtSaleUpdate = res.rows[0].cnt;
+            },
+            AtomicMarketUpdatePriority.ACTION_UPDATE_SALE.valueOf()
+        );
+
+        try {
+            await processContractRow(processor, db, createBlock(), createContractRow(MARKET_CONTRACT, 'config', removed, true));
+            expect(pairsSeenAtSaleUpdate).to.equal(1);
+            expect(await readPairs()).to.deep.equal([]);
+        } finally {
+            removeHook();
+        }
+    });
+
+    it('restores a deleted symbol pair on fork rollback, reloads core.config.supported_symbol_pairs, and applies the canonical delete', async () => {
+        await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+        const initial = {
+            ...createConfigValue('2.2.0'),
+            supported_symbol_pairs: [
+                { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpusd', invert_delphi_pair: false },
+            ],
+        };
+        const removed = {
+            ...createConfigValue('2.2.0'),
+            supported_symbol_pairs: [],
+        };
+        const core = createMockCore('2.2.0', null);
+        core.connection = { chain: { rpc: { get_table_rows: async () => ({ rows: [initial] }) } } };
+        const orphanedBlock = createBlock();
+        const canonicalBlock = createBlock();
+
+        try {
+            await client.query(
+                'INSERT INTO delphioracle_pairs (contract, delphi_pair_name, median, median_precision, base_symbol, base_precision, quote_symbol, quote_precision, updated_at_block, updated_at_time) ' +
+                    'VALUES ($1, $2, 500, 4, \'WAX\', 8, \'USD\', 2, 1, 1) ON CONFLICT DO NOTHING',
+                ['delphioracle', 'waxpusd']
+            );
+            await AtomicMarketHandler.prototype.init.call(core, client as any);
+            db = createTestTransaction(client, READER_NAME, orphanedBlock.block_num);
+            destroyProcessor = configProcessor(core, processor);
+
+            await processContractRow(processor, db, orphanedBlock, createContractRow(MARKET_CONTRACT, 'config', removed, true));
+            expect(await readPairs()).to.deep.equal([]);
+
+            await db.rollbackReversibleBlocks(orphanedBlock.block_num);
+            await processor.notifyFork(db);
+
+            expect(await readPairs()).to.deep.equal([
+                {
+                    listing_symbol: 'USD',
+                    settlement_symbol: 'WAX',
+                    delphi_contract: 'delphioracle',
+                    delphi_pair_name: 'waxpusd',
+                    invert_delphi_pair: false,
+                },
+            ]);
+            expect(core.config.supported_symbol_pairs).to.deep.equal([
+                {
+                    listing_symbol: 'X,USD',
+                    settlement_symbol: 'X,WAX',
+                    invert_delphi_pair: false,
+                    delphi_pair_name: 'waxpusd',
+                },
+            ]);
+
+            db = createTestTransaction(client, READER_NAME, canonicalBlock.block_num);
+            await processContractRow(processor, db, canonicalBlock, createContractRow(MARKET_CONTRACT, 'config', removed, true));
+            expect(await readPairs()).to.deep.equal([]);
+        } finally {
+            await client.query('COMMIT');
+            await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM delphioracle_pairs WHERE contract = $1 AND delphi_pair_name = $2', ['delphioracle', 'waxpusd']);
             await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
             await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
             await client.query('DELETE FROM reversible_blocks WHERE reader = $1', [READER_NAME]);

@@ -624,6 +624,10 @@ export enum AtomicMarketUpdatePriority {
     ACTION_UPDATE_BUYOFFER = ATOMICMARKET_BASE_PRIORITY + 40,
     ACTION_UPDATE_TEMPLATE_BUYOFFER = ATOMICMARKET_BASE_PRIORITY + 40,
     ACTION_LOG_ROYALTIES = ATOMICMARKET_BASE_PRIORITY + 40,
+    // Runs strictly after ACTION_UPDATE_SALE (+40) so deldelphi in the same
+    // db_group_blocks batch never deletes a symbol pair before an earlier
+    // purchasesale in the batch settles against it.
+    TABLE_CONFIG_CLEANUP = ATOMICMARKET_BASE_PRIORITY + 50,
     LOGS = ATOMICMARKET_BASE_PRIORITY
 }
 
@@ -804,11 +808,14 @@ export default class AtomicMarketHandler extends ContractHandler {
                 );
             }
 
-            // Seed supported symbol pairs from chain config
+            // Seed supported symbol pairs from chain config, updating mapping fields if
+            // a pre-existing row predates a delphi pair change.
             for (const pair of config.supported_symbol_pairs) {
                 await client.query(
                     'INSERT INTO atomicmarket_symbol_pairs (market_contract, listing_symbol, settlement_symbol, delphi_contract, delphi_pair_name, invert_delphi_pair) ' +
-                    'VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING',
+                    'VALUES ($1, $2, $3, $4, $5, $6) ' +
+                    'ON CONFLICT (market_contract, listing_symbol, settlement_symbol) DO UPDATE SET ' +
+                    'delphi_contract = EXCLUDED.delphi_contract, delphi_pair_name = EXCLUDED.delphi_pair_name, invert_delphi_pair = EXCLUDED.invert_delphi_pair',
                     [
                         this.args.atomicmarket_account,
                         pair.listing_symbol.split(',')[1],

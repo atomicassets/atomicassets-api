@@ -185,3 +185,12 @@ export type FreezeTokenActionData = {
     token_symbol: string,
     frozen: boolean
 };
+
+export type DeleteDelphiPairActionData = {
+    listing_symbol: string,
+    settlement_symbol: string
+};
+
+export type RoyaltyRecipientActionData = {
+    owner: string
+};
