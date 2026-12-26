@@ -305,49 +305,120 @@ export async function getSchemaStatsByCollectionV2Action(params: RequestValues, 
     };
 }
 
-// Read eligibility and price in one snapshot. A sale may close between two pool queries.
-function withTemplateListings(templates: QueryBuilder, hideUnlisted: boolean, order: string, page: number, limit: number): QueryBuilder {
-    // If every template qualifies, skip earlier pages before any listing probes.
-    // Otherwise preserve the sort order and stop probing at the last eligible row.
-    if (hideUnlisted) templates.append('OFFSET 0');
-    else templates.paginate(page, limit);
-    const eligible = new QueryBuilder(`
-        SELECT candidate.*, winner.sale_id, COALESCE(winner.listing_count, '0') AS listing_count
-        FROM (${templates.buildString()}) candidate
-        ${hideUnlisted ? 'JOIN' : 'LEFT JOIN'} LATERAL (
-            SELECT listing.sale_id, count(*) OVER ()::text AS listing_count
-            FROM atomicmarket_sales_filters listing
-            WHERE listing.market_contract = $2 AND listing.assets_contract = $1
-                AND listing.settlement_symbol = $3 AND listing.sale_state = 1
-                AND listing.filter && ARRAY['t' || candidate.template_id]
-                -- A join here can scan the entire sales table for each candidate template.
-                AND EXISTS (
-                    SELECT 1 FROM atomicmarket_sales sale
-                    LEFT JOIN atomicassets_offers offer ON offer.contract = sale.assets_contract AND offer.offer_id = sale.offer_id
-                    WHERE sale.market_contract = listing.market_contract AND sale.sale_id = listing.sale_id
-                        AND atomicmarket_get_sale_state(sale.state, offer.state) = 1
-                    OFFSET 0
-                )
-            ORDER BY listing.price ASC NULLS LAST, listing.sale_id
-            LIMIT 1
-        ) winner ON true
-        ${order}
-    `, templates.buildValues());
-    if (hideUnlisted) eligible.paginate(page, limit);
+function numericBound(params: RequestValues, key: string): string | undefined {
+    const value = params[key];
+    if (value == null || value === '') return undefined;
+    if ((typeof value !== 'number' && typeof value !== 'string') || !Number.isFinite(Number(value))) {
+        throw new ApiError(`Invalid value for parameter ${key}`, 400);
+    }
+    // JSON numbers may stringify in exponent notation, which the decimal validator rejects.
+    if (typeof value === 'number' && key.endsWith('_price')) {
+        return value.toLocaleString('en-US', {useGrouping: false, maximumSignificantDigits: 21});
+    }
+    return String(value);
+}
 
-    // Convert only the winning price on each returned row, including on later pages.
-    return new QueryBuilder(`
-        SELECT selected.*, CASE WHEN master.raw_price IS NULL THEN NULL ELSE
-            master.price::jsonb || jsonb_build_object('amount', master.raw_price::text)
-        END AS lowest_listing_price
+function filterCount(query: QueryBuilder, column: string, min?: number, max?: number): void {
+    if (min !== undefined) query.addCondition(`COALESCE(${column}, 0) >= ${query.addVariable(min)}`);
+    if (max !== undefined) query.addCondition(`COALESCE(${column}, 0) <= ${query.addVariable(max)}`);
+}
+
+interface TemplateListingOptions {
+    bulk: boolean;
+    minCount?: number;
+    maxCount?: number;
+    includeListings: boolean;
+    hideUnlisted: boolean;
+    min?: string;
+    max?: string;
+    sort: 'volume' | 'sales' | 'price' | 'listing_count' | 'name';
+    order: 'asc' | 'desc';
+    page: number;
+    limit: number;
+}
+
+// Read eligibility and price in one snapshot. A sale may close between two pool queries.
+function withTemplateListings(templates: QueryBuilder, templateOrder: string, options: TemplateListingOptions): QueryBuilder {
+    const {includeListings, hideUnlisted, min, max, sort, order, page, limit} = options;
+    const byCount = sort === 'listing_count';
+    const needsPrice = sort === 'price' || min !== undefined || max !== undefined;
+    const needsCount = byCount || options.minCount !== undefined || options.maxCount !== undefined;
+    const countOnly = needsCount && !needsPrice && !includeListings;
+    const ranking = byCount ? `ORDER BY listing_count ${order}, template_id ASC` : templateOrder;
+
+    // Skip earlier pages before listing probes only when listings cannot affect membership or order.
+    if (!hideUnlisted && !needsPrice && !needsCount) templates.paginate(page, limit);
+    else if (!options.bulk) templates.append('OFFSET 0');
+
+    // Keep counts as bigint through pagination. PostgreSQL returns them as strings to the API.
+    const countColumn = includeListings || needsCount ? ', COALESCE(winner.listing_count, 0) AS listing_count' : '';
+    const winnerColumns = countOnly ? 'count(*) AS listing_count'
+        : 'listing.sale_id' + (includeListings || needsCount ? ', count(*) OVER () AS listing_count' : '');
+    const listingFilter = `listing.market_contract = $2 AND listing.assets_contract = $1
+        AND listing.settlement_symbol = $3 AND listing.sale_state = 1`;
+    const saleKey = 'sale.market_contract = listing.market_contract AND sale.sale_id = listing.sale_id';
+    const offerJoin = 'LEFT JOIN atomicassets_offers offer ON offer.contract = sale.assets_contract AND offer.offer_id = sale.offer_id';
+    const live = 'atomicmarket_get_sale_state(sale.state, offer.state) = 1';
+    // The sales filter stores a distinct t<id> token per template, including in bundles.
+    // For global listing sorts, scan live listings once instead of probing every template.
+    const bulkColumns = countOnly ? 'token, count(*) AS listing_count'
+        : 'DISTINCT ON (token) token, sale_id, count(*) OVER (PARTITION BY token) AS listing_count';
+    const winners = options.bulk ? `(
+        SELECT ${bulkColumns}
+        FROM (
+            SELECT listing.sale_id, listing.price, unnest(listing.filter) AS token
+            FROM atomicmarket_sales_filters listing
+            JOIN atomicmarket_sales sale ON ${saleKey}
+            ${offerJoin}
+            WHERE ${listingFilter} AND sale.state = 1 AND ${live}
+        ) expanded
+        WHERE token LIKE 't%'
+        ${countOnly ? 'GROUP BY token' : 'ORDER BY token, price ASC NULLS LAST, sale_id'}
+    ) winner ON substring(winner.token from 2)::bigint = candidate.template_id` : `LATERAL (
+        SELECT ${winnerColumns}
+        FROM atomicmarket_sales_filters listing
+        WHERE ${listingFilter}
+            AND listing.filter @> ARRAY['t' || candidate.template_id]
+            -- Keep the live check indexed by sale ID for small candidate sets.
+            AND EXISTS (SELECT 1 FROM atomicmarket_sales sale ${offerJoin} WHERE ${saleKey} AND ${live} OFFSET 0)
+        -- Avoid an ordered scan of the global price index for each template.
+        ${countOnly ? 'HAVING count(*) > 0' : 'ORDER BY listing.price + 0 ASC NULLS LAST, listing.sale_id LIMIT 1'}
+    ) winner ON true`;
+    const eligible = new QueryBuilder(`
+        SELECT candidate.*${countOnly ? '' : ', winner.sale_id'}${countColumn}
+        FROM (${templates.buildString()}) candidate
+        ${hideUnlisted ? 'JOIN' : 'LEFT JOIN'} ${winners}
+    `, templates.buildValues());
+    filterCount(eligible, 'winner.listing_count', options.minCount, options.maxCount);
+    if (!needsPrice) {
+        eligible.append(ranking);
+        if (hideUnlisted || needsCount) eligible.paginate(page, limit);
+        if (countOnly) return eligible;
+    }
+
+    // Bounds and ordering use the displayed amount, which can differ from the indexed price.
+    // Without price options only convert the winners on the requested page.
+    const summary = `CASE WHEN master.raw_price IS NULL THEN NULL ELSE
+        master.price::jsonb || jsonb_build_object('amount', master.raw_price::text)
+    END AS lowest_listing_price`;
+    const priced = new QueryBuilder(`
+        SELECT selected.*${includeListings ? ', ' + summary : ''}
         FROM (${eligible.buildString()}) selected
         LEFT JOIN LATERAL (
-            SELECT price, raw_price FROM atomicmarket_sales_master
+            SELECT price, raw_price, raw_token_precision FROM atomicmarket_sales_master
             WHERE market_contract = $2 AND sale_id = selected.sale_id
             LIMIT 1
         ) master ON true
-        ${order}
     `, eligible.buildValues());
+    if (!needsPrice) return priced.append(ranking);
+
+    for (const [bound, operator] of [[min, '>='], [max, '<=']] as const) {
+        if (bound !== undefined) {
+            priced.addCondition(`master.raw_price ${operator} ${priced.addVariable(bound)}::numeric * power(10::numeric, master.raw_token_precision)`);
+        }
+    }
+    priced.append(sort === 'price' ? `ORDER BY master.raw_price ${order} NULLS LAST, template_id ASC` : ranking);
+    return priced.paginate(page, limit);
 }
 
 export interface TemplateListingSummary {
@@ -361,7 +432,16 @@ export interface TemplateListingSummary {
 }
 
 export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
-    const args = await filterQueryArgs(params, {
+    // Keep the original decimal strings for PostgreSQL numeric arithmetic.
+    const min = numericBound(params, 'min_price');
+    const max = numericBound(params, 'max_price');
+    const args = await filterQueryArgs({
+        ...params, min_price: min, max_price: max,
+        min_sales: numericBound(params, 'min_sales'),
+        max_sales: numericBound(params, 'max_sales'),
+        min_listing_count: numericBound(params, 'min_listing_count'),
+        max_listing_count: numericBound(params, 'max_listing_count')
+    }, {
         symbol: {type: 'string', min: 1},
 
         collection_name: {type: 'list[name]'},
@@ -374,7 +454,14 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
 
         search: {type: 'string', min: 1},
 
-        sort: {type: 'string', allowedValues: ['volume', 'sales'], default: 'volume'},
+        min_sales: {type: 'int', min: 0, max: Number.MAX_SAFE_INTEGER},
+        max_sales: {type: 'int', min: 0, max: Number.MAX_SAFE_INTEGER},
+        min_listing_count: {type: 'int', min: 0, max: Number.MAX_SAFE_INTEGER},
+        max_listing_count: {type: 'int', min: 0, max: Number.MAX_SAFE_INTEGER},
+        min_price: {type: 'float', min: 0},
+        max_price: {type: 'float', min: 0},
+        sort: {type: 'string', allowedValues: ['volume', 'sales', 'price', 'listing_count', 'name'], default: 'volume'},
+        order: {type: 'string', allowedValues: ['asc', 'desc'], default: 'desc'},
         page: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER, default: 1},
         limit: {type: 'int', min: 1, max: 1000, default: 100},
 
@@ -382,41 +469,49 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
         after: {type: 'int', min: 1, max: Number.MAX_SAFE_INTEGER}
     });
 
+    if (args.min_price > args.max_price) {
+        throw new ApiError('Min price cannot be greater than max price', 400);
+    }
+    if (args.min_sales > args.max_sales) {
+        throw new ApiError('Min sales cannot be greater than max sales', 400);
+    }
+    if (args.min_listing_count > args.max_listing_count) {
+        throw new ApiError('Min listing count cannot be greater than max listing count', 400);
+    }
+    const hasPriceBounds = min !== undefined || max !== undefined;
+    const hasCountBounds = args.min_listing_count !== undefined || args.max_listing_count !== undefined;
+    const listingSort = args.sort === 'price' || args.sort === 'listing_count';
+    const needsListings = args.include_listings || listingSort || hasPriceBounds || hasCountBounds;
+
     const symbol = await fetchSymbol(ctx.db, ctx.coreArgs.atomicmarket_account, args.symbol);
 
     if (!symbol) {
         throw new ApiError('Symbol not found');
     }
 
-    const query = new QueryBuilder(
-        `
-            SELECT 
-                "template"."template_id", 
-                COALESCE("stats"."volume", 0) "volume", 
-                COALESCE("stats"."sales", 0) "sales" 
-            FROM atomicassets_templates "template"
-            LEFT JOIN (
-                SELECT assets_contract, template_id, SUM(price) "volume", COUNT(*) "sales" 
-                FROM atomicmarket_stats_prices_master "asp"
-                WHERE
-                    "asp".assets_contract = $1 AND "asp".market_contract = $2 AND
-                    "asp".symbol = $3 ${buildRangeCondition('"asp".time', args.after, args.before)}
-                GROUP BY "asp".assets_contract, "asp".template_id 
-            ) "stats" ON ("stats".template_id = "template".template_id AND "stats".assets_contract = "template".contract)
-        `, [ctx.coreArgs.atomicassets_account, ctx.coreArgs.atomicmarket_account, args.symbol]
-    );
-
+    // Match formatTemplate and /v1/templates when both data columns supply a name.
+    const nameColumn = args.sort === 'name'
+        ? ', (COALESCE(template.mutable_data, \'{}\') || COALESCE(template.immutable_data, \'{}\'))->>\'name\' AS template_name'
+        : '';
+    const history = `
+        SELECT template_id, SUM(price) AS volume, COUNT(*) AS sales
+        FROM atomicmarket_stats_prices_master asp
+        WHERE assets_contract = $1 AND market_contract = $2 AND symbol = $3
+            AND template_id IS NOT NULL ${buildRangeCondition('asp.time', args.after, args.before)}
+        GROUP BY template_id`;
+    const query = new QueryBuilder('', [ctx.coreArgs.atomicassets_account, ctx.coreArgs.atomicmarket_account, args.symbol]);
     query.addCondition('template.contract = $1');
+    filterCount(query, 'stats.sales', args.min_sales, args.max_sales);
 
     if (!args.include_deleted) {
         query.isNull('template.deleted_at_block');
     }
 
-    await buildGreylistFilter(params, query, { collectionName: '"template".collection_name' });
+    const {whitelistSize} = await buildGreylistFilter(params, query, { collectionName: '"template".collection_name' });
     await buildBoundaryFilter(params, query, '"template".template_id', 'int', null);
     buildDataConditions(params, query, {templateTable: '"template"'});
 
-    if (args.hide_unlisted_templates && !args.include_listings) {
+    if (args.hide_unlisted_templates && !needsListings) {
         query.addCondition(`EXISTS(
             SELECT sale_id FROM atomicmarket_sales_filters_listed listing
             WHERE listing.assets_contract = template.contract AND array['t' || template.template_id] && listing.filter
@@ -431,14 +526,43 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
         query.equalMany('template.schema_name', args.schema_name);
     }
 
-    const order = args.sort === 'sales'
-        ? 'ORDER BY sales DESC NULLS LAST, template_id ASC'
-        : 'ORDER BY volume DESC NULLS LAST, template_id ASC';
-    query.append(order);
-    const page = args.include_listings
-        ? withTemplateListings(query, args.hide_unlisted_templates, order, args.page, args.limit)
-        : query.paginate(args.page, args.limit);
-    const templateQuery = await ctx.db.query(page.buildString(), page.buildValues());
+    const sortColumn = args.sort === 'name' ? 'template_name' : args.sort;
+    const order = listingSort ? '' : `ORDER BY ${sortColumn} ${args.order} NULLS LAST, template_id ASC`;
+    const broad = !args.collection_name.length && !args.schema_name.length && !args.template_id.length
+        && !params.ids && !params.search && !params.match && !params.lower_bound && !params.upper_bound
+        && (whitelistSize === undefined || whitelistSize > 10)
+        && !Object.keys(params).some(key => /^(template_)?data[.:]/.test(key));
+    const fetchPage = async (prefix?: number) => {
+        const ranked = prefix ? `${history} HAVING ${args.sort === 'volume' ? 'SUM(price)' : 'COUNT(*)'} > 0
+            ORDER BY ${sortColumn} DESC, template_id ASC LIMIT ${prefix}` : history;
+        const templates = new QueryBuilder(`
+            SELECT template.template_id, COALESCE(stats.volume, 0) AS volume,
+                COALESCE(stats.sales, 0) AS sales${nameColumn}
+            FROM atomicassets_templates template
+            ${prefix || args.min_sales > 0 ? 'JOIN' : 'LEFT JOIN'} (${ranked}) stats ON stats.template_id = template.template_id
+            ${query.buildString()}
+        `, [...query.buildValues()]);
+        // When listing eligibility drives a broad search, join winners before sorting.
+        const bulk = broad && !prefix && (listingSort || hasPriceBounds || hasCountBounds || args.hide_unlisted_templates);
+        if (!bulk || !needsListings) templates.append(order);
+        const page = needsListings
+            ? withTemplateListings(templates, order, {
+                bulk,
+                includeListings: args.include_listings, hideUnlisted: args.hide_unlisted_templates || hasPriceBounds || args.min_listing_count > 0,
+                minCount: args.min_listing_count, maxCount: args.max_listing_count,
+                min, max, sort: args.sort, order: args.order, page: args.page, limit: args.limit
+            })
+            : templates.paginate(args.page, args.limit);
+        return ctx.db.query(page.buildString(), page.buildValues());
+    };
+
+    // A full page from a prefix of the same total order is exact even after eligibility filters.
+    // Discard a short page entirely so zero-activity templates and all summaries share one snapshot.
+    const end = args.page * args.limit;
+    const recentLeaders = args.after && args.max_sales !== 0 && args.order === 'desc' && ['sales', 'volume'].includes(args.sort)
+        && end <= 250 && broad;
+    let templateQuery = recentLeaders ? await fetchPage(end * 4) : undefined;
+    if (!templateQuery || templateQuery.rows.length < args.limit) templateQuery = await fetchPage();
 
     const templateLookup: { [key: string]: any } = {};
     const result = await ctx.db.query(

@@ -79,7 +79,7 @@ describe('AtomicMarket Stats API', () => {
             expect(results[0].listing_count).to.equal(String(sales.length));
             expect(results[0].lowest_listing_price).to.deep.equal(sales[0].price);
             const membership = queries.find(sql => sql.includes('atomicmarket_stats_prices_master'));
-            expect(membership).to.include("listing.filter && ARRAY['t' || candidate.template_id]");
+            expect(membership).to.include("listing.filter @> ARRAY['t' || candidate.template_id]");
             expect(queries.filter(sql => sql.includes('atomicmarket_sales_filters listing'))).to.have.length(1);
 
             const scoped = await getTemplateStatsAction({
@@ -96,6 +96,207 @@ describe('AtomicMarket Stats API', () => {
             expect(later.results.map((row: any) => row.template.template_id)).to.deep.equal([unrelated.template_id]);
             const pageQuery = queries.find(sql => sql.includes('atomicmarket_stats_prices_master'));
             expect(pageQuery).to.match(/LIMIT \$\d+ OFFSET \$\d+\s*\) candidate\s+LEFT JOIN LATERAL/);
+        });
+
+        txit('filters the full floor inclusively before paging and keeps all eligible listings', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'WAX', token_precision: 2});
+            const cheap = await client.createTemplate();
+            const exact = await client.createTemplate();
+            const other = await client.createTemplate();
+            const empty = await client.createTemplate();
+            for (const [template, amount] of [[cheap, 1000], [cheap, 1200], [exact, 1201], [exact, 1500], [other, 1201]] as const) {
+                await client.createFullSale({
+                    collection_name: template.collection_name, listing_symbol: 'WAX', settlement_symbol: 'WAX', listing_price: amount
+                }, {template_id: template.template_id, schema_name: template.schema_name});
+            }
+            await client.refreshSalesFilters();
+            const ctx = getTestContext(client);
+            const stats = (params: Record<string, string | number>) => getTemplateStatsAction({symbol: 'WAX', ...params}, ctx);
+            const ids = async (params: Record<string, string | number>) =>
+                (await stats(params)).results.map((row: any) => row.template.template_id);
+            const bounds = {min_price: '12.01', max_price: '12.01', limit: '1'};
+            const first = await stats({...bounds, include_listings: 'true'});
+            expect(first.results).to.have.length(1);
+            expect(first.results[0].template.template_id).to.equal(exact.template_id);
+            expect(first.results[0].listing_count).to.equal('2');
+            expect(first.results[0].lowest_listing_price.amount).to.equal('1201');
+            expect(await ids({...bounds, page: '2', sort: 'sales'})).to.deep.equal([other.template_id]);
+            expect(await ids({min_price: '12'})).to.deep.equal([exact.template_id, other.template_id]);
+            expect(await ids({max_price: '10'})).to.deep.equal([cheap.template_id]);
+            expect(await ids({max_price: 0})).to.deep.equal([]);
+            expect(await ids({min_price: '0'})).to.deep.equal([cheap.template_id, exact.template_id, other.template_id]);
+            const ascending = await stats({sort: 'price', order: 'asc'});
+            expect(ascending.results[0]).not.to.have.property('listing_count');
+            expect(ascending.results[0]).not.to.have.property('lowest_listing_price');
+            expect(ascending.results.map((row: any) => row.template.template_id))
+                .to.deep.equal([cheap.template_id, exact.template_id, other.template_id, empty.template_id]);
+            expect(await ids({sort: 'price', order: 'desc'}))
+                .to.deep.equal([exact.template_id, other.template_id, cheap.template_id, empty.template_id]);
+            expect(await ids({sort: 'price', hide_unlisted_templates: 'true'}))
+                .to.deep.equal([exact.template_id, other.template_id, cheap.template_id]);
+            expect(await ids({...bounds, sort: 'price', page: '2'})).to.deep.equal([other.template_id]);
+        });
+
+        txit('sorts displayed names before pagination with unnamed templates last in both directions', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'WAX', token_precision: 0});
+            const unnamed = await client.createTemplate();
+            const zebra = await client.createTemplate({mutable_data: {name: 'Aardvark'}, immutable_data: {name: 'Zebra'}});
+            const first = await client.createTemplate({mutable_data: {name: 'Apple'}});
+            const second = await client.createTemplate({immutable_data: {name: 'Apple'}});
+            for (const template of [zebra, first, second]) {
+                await client.createFullSale({
+                    collection_name: template.collection_name, listing_symbol: 'WAX', settlement_symbol: 'WAX', listing_price: 10
+                }, {template_id: template.template_id, schema_name: template.schema_name});
+            }
+            await client.refreshSalesFilters();
+            const ids = async (params: Record<string, string>) => {
+                const {results} = await getTemplateStatsAction({symbol: 'WAX', sort: 'name', ...params}, getTestContext(client));
+                return results.map((row: any) => row.template.template_id);
+            };
+            expect(await ids({order: 'asc'})).to.deep.equal([first.template_id, second.template_id, zebra.template_id, unnamed.template_id]);
+            expect(await ids({order: 'desc', include_listings: 'true'}))
+                .to.deep.equal([zebra.template_id, first.template_id, second.template_id, unnamed.template_id]);
+            expect(await ids({order: 'asc', min_price: '10', limit: '1', page: '2'})).to.deep.equal([second.template_id]);
+        });
+
+        txit('sorts numeric listing counts before pagination with stable ties and optional summaries', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'WAX', token_precision: 0});
+            await client.createToken({token_symbol: 'USD'});
+            const templates = [];
+            for (const count of [2, 10, 2, 0]) {
+                const template = await client.createTemplate();
+                templates.push(template.template_id);
+                const symbol = count ? 'WAX' : 'USD';
+                for (let i = 0; i < (count || 1); i++) {
+                    await client.createFullSale({
+                        collection_name: template.collection_name, listing_symbol: symbol, settlement_symbol: symbol,
+                        listing_price: count + i
+                    }, {template_id: template.template_id, schema_name: template.schema_name});
+                }
+            }
+            await client.refreshSalesFilters();
+            const [first, many, second, unlisted] = templates;
+            const ctx = getTestContext(client);
+            const stats = async (params: Record<string, string>) => (await getTemplateStatsAction({
+                symbol: 'WAX', sort: 'listing_count', after: '9999999999999', ...params
+            }, ctx)).results;
+            const ids = (rows: any[]) => rows.map(row => row.template.template_id);
+            const descending = await stats({});
+            expect(ids(descending)).to.deep.equal([many, first, second, unlisted]);
+            expect(descending[0]).not.to.have.property('listing_count');
+            expect(descending[0]).not.to.have.property('lowest_listing_price');
+            const ascending = await stats({order: 'asc', include_listings: 'true'});
+            expect(ids(ascending)).to.deep.equal([unlisted, first, second, many]);
+            expect(ascending.map((row: any) => row.listing_count)).to.deep.equal(['0', '2', '2', '10']);
+            expect(await stats({order: 'asc', hide_unlisted_templates: 'true', limit: '1'}))
+                .to.deep.equal([descending[1]]);
+            const page = {order: 'desc', limit: '1', include_listings: 'true'};
+            expect(ids(await stats({...page, page: '2'}))).to.deep.equal([first]);
+            expect(ids(await stats({...page, page: '3'}))).to.deep.equal([second]);
+            const exact = {min_listing_count: '2', max_listing_count: '2', limit: '1'};
+            expect(ids(await stats(exact))).to.deep.equal([first]);
+            expect(ids(await stats({...exact, page: '2', include_listings: 'true'}))).to.deep.equal([second]);
+            expect(ids(await stats({max_listing_count: '0', sort: 'volume'}))).to.deep.equal([unlisted]);
+            expect(await stats({max_listing_count: '0', hide_unlisted_templates: 'true'})).to.be.empty;
+            expect(ids(await stats({min_listing_count: '3', sort: 'price'}))).to.deep.equal([many]);
+            expect(ids(await stats({max_listing_count: '2', min_price: '2', sort: 'sales'}))).to.deep.equal([first, second]);
+            const bounded = await stats({...page, max_price: '2', min_listing_count: '2'});
+            expect(ids(bounded)).to.deep.equal([first]);
+            expect(bounded[0].listing_count).to.equal('2');
+            expect(ids(await stats({min_price: '2', order: 'asc'}))).to.deep.equal([first, second, many]);
+        });
+
+        txit('ranks price-qualified templates by historical volume or sales within the time window', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'WAX', token_precision: 0});
+            const idle = await client.createTemplate();
+            const frequent = await client.createTemplate();
+            const valuable = await client.createTemplate();
+            for (const [template, amounts] of [[frequent, [2, 3]], [valuable, [10]]] as const) {
+                const sale = {
+                    collection_name: template.collection_name, listing_symbol: 'WAX', settlement_symbol: 'WAX', listing_price: 12
+                };
+                const asset = {template_id: template.template_id, schema_name: template.schema_name};
+                await client.createFullSale({...sale, created_at_time: 1}, asset);
+                for (const amount of [...amounts, 100]) {
+                    await client.createFullSale({
+                        ...sale, final_price: amount, state: SaleApiState.SOLD, updated_at_time: amount === 100 ? 1 : 50
+                    }, asset);
+                }
+            }
+            await client.refreshSalesFilters();
+            await client.refreshStatsMarket();
+            const ctx = getTestContext(client);
+            const filters = {symbol: 'WAX', min_price: '12', after: '10', before: '100', limit: '1'};
+            const volume = await getTemplateStatsAction(filters, ctx);
+            expect(volume.results[0].template.template_id).to.equal(valuable.template_id);
+            expect(volume.results[0]).to.include({volume: '10', sales: '1'});
+            const sales = await getTemplateStatsAction({...filters, sort: 'sales', include_listings: 'true'}, ctx);
+            expect(sales.results[0].template.template_id).to.equal(frequent.template_id);
+            expect(sales.results[0]).to.include({volume: '5', sales: '2', listing_count: '1'});
+            const ranked = async (params: Record<string, string | number>) => {
+                const result = await getTemplateStatsAction({...filters, ...params}, ctx);
+                return result.results.map((row: any) => row.template.template_id);
+            };
+            expect(await ranked({order: 'asc'})).to.deep.equal([frequent.template_id]);
+            expect(await ranked({sort: 'sales', order: 'asc', include_listings: 'true'})).to.deep.equal([valuable.template_id]);
+            expect(await ranked({min_sales: 2, max_sales: 2, min_listing_count: 1, max_listing_count: 1}))
+                .to.deep.equal([frequent.template_id]);
+            expect(await ranked({min_price: '', max_sales: 0})).to.deep.equal([idle.template_id]);
+            expect(await ranked({min_price: '', sort: 'sales', order: 'asc', min_sales: '1', page: '2'}))
+                .to.deep.equal([frequent.template_id]);
+            expect(await ranked({min_sales: '3'})).to.be.empty;
+            expect(await ranked({min_sales: '3', after: ''})).to.deep.equal([frequent.template_id]);
+        });
+
+        txit('fills a short leaders page past excluded sales and into zero-activity listings', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'WAX'});
+            const templates = [];
+            for (let i = 0; i < 7; i++) {
+                const template = await client.createTemplate();
+                templates.push(template);
+                const asset = {template_id: template.template_id, schema_name: template.schema_name};
+                const sale = {
+                    collection_name: template.collection_name, listing_symbol: 'WAX', settlement_symbol: 'WAX', listing_price: 10
+                };
+                if (i < 6) {
+                    await client.createFullSale({...sale, state: SaleApiState.SOLD, final_price: 10, updated_at_time: 50}, asset);
+                }
+                if (i >= 3) await client.createFullSale(sale, asset);
+            }
+            await client.refreshStatsMarket();
+            await client.refreshSalesFilters();
+            const ctx = getTestContext(client);
+            const params = {
+                symbol: 'WAX', sort: 'sales', after: '10', include_listings: 'true', hide_unlisted_templates: 'true',
+                collection_blacklist: templates[3].collection_name, limit: '1'
+            };
+            // The first four templates tie on sales but none qualifies.
+            const all = await getTemplateStatsAction({...params, limit: '10'}, ctx);
+            expect(all.results.map((row: any) => row.template.template_id)).to.deep.equal(templates.slice(4).map(t => t.template_id));
+            expect(all.results[2]).to.include({sales: '0', volume: '0', listing_count: '1'});
+            for (let page = 1; page <= 4; page++) {
+                const result = await getTemplateStatsAction({...params, page: String(page)}, ctx);
+                expect(result.results).to.deep.equal(all.results.slice(page - 1, page));
+            }
+        });
+
+        txit('rejects invalid ranges and sort directions', async () => {
+            for (const params of [{min_price: '-1'}, {max_price: 'abc'}, {min_price: '12', max_price: '10'},
+                {min_sales: '-1'}, {max_sales: '1.5'}, {min_sales: '2', max_sales: '1'},
+                {min_listing_count: 'invalid'}, {max_listing_count: -1}, {min_listing_count: '2', max_listing_count: '1'},
+                {sort: 'price', order: 'sideways'}]) {
+                try {
+                    await getTemplateStatsAction({symbol: 'WAX', ...params}, getTestContext(client));
+                    expect.fail('expected a validation error');
+                } catch (error) {
+                    expect(error.code).to.equal(400);
+                }
+            }
         });
 
         txit('uses v2 indexed order and converts the winner at the current exchange rate', async () => {
@@ -126,6 +327,8 @@ describe('AtomicMarket Stats API', () => {
             const page = await getTemplateStatsAction({...filters, include_listings: 'true'}, ctx);
             expect(page.results[0].listing_count).to.equal('2');
             expect(page.results[0].lowest_listing_price).to.deep.equal(sales[0].price);
+            expect((await getTemplateStatsAction({...filters, max_price: '0.00000011'}, ctx)).results).to.be.empty;
+            expect((await getTemplateStatsAction({...filters, min_price: 0.00000012}, ctx)).results).to.have.length(1);
         });
 
         txit('keeps listing eligibility and the summary in one snapshot when a sale closes', async () => {
