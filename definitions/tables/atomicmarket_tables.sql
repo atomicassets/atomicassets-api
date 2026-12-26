@@ -562,3 +562,10 @@ CREATE INDEX IF NOT EXISTS atomicmarket_royalty_payouts_collection
     ON atomicmarket_royalty_payouts (market_contract, collection_name, created_at_time DESC);
 CREATE INDEX IF NOT EXISTS atomicmarket_royalty_payouts_listing
     ON atomicmarket_royalty_payouts (market_contract, listing_type, listing_id);
+
+CREATE INDEX IF NOT EXISTS atomicmarket_royalties_config_founders_gin
+    ON atomicmarket_royalties_config USING gin (founders jsonb_path_ops);
+CREATE INDEX IF NOT EXISTS atomicmarket_royalties_templates_recipients_gin
+    ON atomicmarket_royalties_templates USING gin (recipients jsonb_path_ops);
+CREATE INDEX IF NOT EXISTS atomicmarket_royalties_attributes_recipients_gin
+    ON atomicmarket_royalties_attributes USING gin (recipients jsonb_path_ops);

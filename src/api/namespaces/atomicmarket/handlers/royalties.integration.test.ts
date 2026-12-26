@@ -7,6 +7,7 @@ import { getTestContext } from '../../../../utils/test';
 import { ApiError } from '../../../error';
 import {
     getRoyaltyAccountAction,
+    getRoyaltyAccountCollectionsAction,
     getRoyaltyAttributeRulesAction,
     getRoyaltyConfigAction,
     getRoyaltyPayoutsAction,
@@ -268,6 +269,129 @@ describe('AtomicMarket Royalties API', () => {
             expect(result).to.deep.equal([
                 { token_symbol: 'TEST', token_precision: 8, token_contract: 'tctest', amount: '150', payout_count: '2' },
             ]);
+        });
+    });
+
+    describe('getRoyaltyAccountCollectionsAction', () => {
+        txit('returns deduplicated collections across founders, template rules, and attribute rules with exact flags, author filter, orphan handling, and pagination', async () => {
+            const { collection_name: ownCol } = await client.createCollection({ author: 'artist1' });
+            const { collection_name: multiCol } = await client.createCollection({ author: 'authora' });
+            const { collection_name: attrCol } = await client.createCollection({ author: 'authorb' });
+            const { collection_name: unrelatedCol } = await client.createCollection({ author: 'authorc' });
+            const orphanCol = 'orphancol111';
+
+            await client.createRoyaltyConfig({
+                collection_name: ownCol,
+                founders: JSON.stringify([{ recipient: 'artist1', weight: 1 }]),
+            });
+            await client.createRoyaltyConfig({
+                collection_name: multiCol,
+                founders: JSON.stringify([{ recipient: 'artist1', weight: 50 }, { recipient: 'other', weight: 50 }]),
+            });
+            await client.createRoyaltyTemplateRule({
+                collection_name: multiCol,
+                template_id: 10,
+                recipients: JSON.stringify([{ recipient: 'artist1', weight: 100 }]),
+            });
+            await client.createRoyaltyTemplateRule({
+                collection_name: multiCol,
+                template_id: 11,
+                recipients: JSON.stringify([{ recipient: 'artist1', weight: 100 }]),
+            });
+            await client.createRoyaltyAttributeRule({
+                collection_name: attrCol,
+                source: 0,
+                field: 'rarity',
+                recipients: JSON.stringify([{ recipient: 'artist1', weight: 100 }]),
+            });
+            await client.createRoyaltyConfig({
+                collection_name: orphanCol,
+                founders: JSON.stringify([{ recipient: 'artist1', weight: 100 }]),
+            });
+            // Prefix-similar recipient name and another market_contract must not match artist1.
+            await client.createRoyaltyConfig({
+                collection_name: unrelatedCol,
+                founders: JSON.stringify([{ recipient: 'artist12', weight: 1 }]),
+            });
+            await client.createRoyaltyConfig({
+                market_contract: 'othermarket',
+                collection_name: unrelatedCol,
+                founders: JSON.stringify([{ recipient: 'artist1', weight: 1 }]),
+            });
+
+            const all = await getRoyaltyAccountCollectionsAction({}, getTestContext(client, { account: 'artist1' }));
+            expect(all.map((r: any) => r.collection_name)).to.deep.equal([ownCol, multiCol, attrCol, orphanCol].sort());
+
+            expect(all.find((r: any) => r.collection_name === ownCol)).to.deep.equal({
+                collection_name: ownCol,
+                author: 'artist1',
+                in_founders: true,
+                in_templates: false,
+                in_attributes: false,
+            });
+            expect(all.find((r: any) => r.collection_name === multiCol)).to.deep.equal({
+                collection_name: multiCol,
+                author: 'authora',
+                in_founders: true,
+                in_templates: true,
+                in_attributes: false,
+            });
+            expect(all.find((r: any) => r.collection_name === attrCol)).to.deep.equal({
+                collection_name: attrCol,
+                author: 'authorb',
+                in_founders: false,
+                in_templates: false,
+                in_attributes: true,
+            });
+            expect(all.find((r: any) => r.collection_name === orphanCol)).to.deep.equal({
+                collection_name: orphanCol,
+                author: null,
+                in_founders: true,
+                in_templates: false,
+                in_attributes: false,
+            });
+
+            const expectedNonAuthor = [multiCol, attrCol, orphanCol].sort();
+            const nonAuthor = await getRoyaltyAccountCollectionsAction(
+                { exclude_author: 'true' },
+                getTestContext(client, { account: 'artist1' })
+            );
+            expect(nonAuthor.map((r: any) => r.collection_name)).to.deep.equal(expectedNonAuthor);
+
+            const page1 = await getRoyaltyAccountCollectionsAction(
+                { exclude_author: 'true', page: '1', limit: '1' },
+                getTestContext(client, { account: 'artist1' })
+            );
+            const page2 = await getRoyaltyAccountCollectionsAction(
+                { exclude_author: 'true', page: '2', limit: '1' },
+                getTestContext(client, { account: 'artist1' })
+            );
+            const page4 = await getRoyaltyAccountCollectionsAction(
+                { exclude_author: 'true', page: '4', limit: '1' },
+                getTestContext(client, { account: 'artist1' })
+            );
+            expect(page1.map((r: any) => r.collection_name)).to.deep.equal([expectedNonAuthor[0]]);
+            expect(page2.map((r: any) => r.collection_name)).to.deep.equal([expectedNonAuthor[1]]);
+            expect(page4).to.deep.equal([]);
+        });
+
+        txit('rejects invalid account names and invalid query arguments with HTTP 400', async () => {
+            for (const [params, account] of [
+                [{}, 'bad\u0000name'],
+                [{}, 'INVALID_UPPER'],
+                [{ exclude_author: 'notabool' }, 'artist1'],
+                [{ page: '0' }, 'artist1'],
+                [{ limit: '0' }, 'artist1'],
+            ] as Array<[RequestValues, string]>) {
+                let err;
+                try {
+                    await getRoyaltyAccountCollectionsAction(params, getTestContext(client, { account }));
+                } catch (e) {
+                    err = e;
+                }
+                expect(err).to.be.instanceof(ApiError);
+                expect((err as ApiError).code).to.equal(400);
+            }
         });
     });
 

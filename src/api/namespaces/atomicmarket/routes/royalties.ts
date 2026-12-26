@@ -5,6 +5,7 @@ import { HTTPServer } from '../../../server';
 import { getOpenAPI3Responses, getPrimaryBoundaryParams, paginationParameters } from '../../../docs';
 import {
     getRoyaltyAccountAction,
+    getRoyaltyAccountCollectionsAction,
     getRoyaltyAttributeRulesAction,
     getRoyaltyConfigAction,
     getRoyaltyPayoutsAction,
@@ -19,6 +20,7 @@ export function royaltiesEndpoints(core: AtomicMarketNamespace, server: HTTPServ
     // segment wildcard and would otherwise swallow '/payouts' and '/accounts'.
     router.all('/v1/royalties/payouts', caching(), returnAsJSON(getRoyaltyPayoutsAction, core));
     router.all('/v1/royalties/payouts/_count', caching(), returnAsJSON(getRoyaltyPayoutsCountAction, core));
+    router.all('/v1/royalties/accounts/:account/collections', caching(), returnAsJSON(getRoyaltyAccountCollectionsAction, core));
     router.all('/v1/royalties/accounts/:account', caching(), returnAsJSON(getRoyaltyAccountAction, core));
 
     router.all('/v1/royalties/:collection_name', caching(), returnAsJSON(getRoyaltyConfigAction, core));
@@ -243,6 +245,55 @@ export function royaltiesEndpoints(core: AtomicMarketNamespace, server: HTTPServ
                                 token_contract: {type: 'string'},
                                 amount: {type: 'string'},
                                 payout_count: {type: 'string'}
+                            }
+                        }
+                    })
+                }
+            },
+            '/v1/royalties/accounts/{account}/collections': {
+                get: {
+                    tags: ['royalties'],
+                    summary: 'Get collections whose royalty split rules include an account',
+                    parameters: [
+                        {
+                            in: 'path',
+                            name: 'account',
+                            description: 'Recipient account',
+                            required: true,
+                            schema: {type: 'string'}
+                        },
+                        {
+                            name: 'exclude_author',
+                            in: 'query',
+                            description: 'Exclude collections where the account is the collection author',
+                            required: false,
+                            schema: {type: 'boolean'}
+                        },
+                        {
+                            name: 'page',
+                            in: 'query',
+                            description: 'Result Page',
+                            required: false,
+                            schema: {type: 'integer', default: 1}
+                        },
+                        {
+                            name: 'limit',
+                            in: 'query',
+                            description: 'Results per Page',
+                            required: false,
+                            schema: {type: 'integer', default: 100}
+                        }
+                    ],
+                    responses: getOpenAPI3Responses([200, 500], {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                collection_name: {type: 'string'},
+                                author: {type: 'string', nullable: true},
+                                in_founders: {type: 'boolean'},
+                                in_templates: {type: 'boolean'},
+                                in_attributes: {type: 'boolean'}
                             }
                         }
                     })

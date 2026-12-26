@@ -275,3 +275,84 @@ export async function getRoyaltyAccountAction(params: RequestValues, ctx: Atomic
         payout_count: row.payout_count,
     }));
 }
+
+export async function getRoyaltyAccountCollectionsAction(
+    params: RequestValues,
+    ctx: AtomicMarketContext
+): Promise<any> {
+    const maxLimit = ctx.coreArgs.limits?.royalties || 100;
+    const { account } = await filterQueryArgs(
+        { account: ctx.pathParams.account },
+        { account: { type: 'name' } }
+    );
+
+    if (!account) {
+        throw new ApiError('Invalid account name', 400);
+    }
+
+    const args = await filterQueryArgs(params, {
+        exclude_author: { type: 'bool' },
+        page: { type: 'int', min: 1, max: Math.floor(Number.MAX_SAFE_INTEGER / maxLimit), default: 1 },
+        limit: { type: 'int', min: 1, max: maxLimit, default: Math.min(maxLimit, 100) },
+    });
+
+    const recipientFilter = JSON.stringify([{ recipient: account }]);
+    const values: any[] = [ctx.coreArgs.atomicmarket_account, ctx.coreArgs.atomicassets_account, recipientFilter];
+    let authorClause = '';
+
+    if (args.exclude_author === true) {
+        values.push(account);
+        authorClause = `WHERE col.author IS DISTINCT FROM $${values.length}`;
+    }
+
+    const offset = (args.page - 1) * args.limit;
+    values.push(args.limit, offset);
+    const limitParam = `$${values.length - 1}`;
+    const offsetParam = `$${values.length}`;
+
+    const result = await ctx.db.query(
+        `
+        SELECT
+            grouped.collection_name,
+            col.author,
+            grouped.in_founders,
+            grouped.in_templates,
+            grouped.in_attributes
+        FROM (
+            SELECT
+                matches.collection_name,
+                bool_or(matches.in_founders) AS in_founders,
+                bool_or(matches.in_templates) AS in_templates,
+                bool_or(matches.in_attributes) AS in_attributes
+            FROM (
+                SELECT collection_name, true AS in_founders, false AS in_templates, false AS in_attributes
+                FROM atomicmarket_royalties_config
+                WHERE market_contract = $1 AND founders @> $3::jsonb
+                UNION ALL
+                SELECT collection_name, false AS in_founders, true AS in_templates, false AS in_attributes
+                FROM atomicmarket_royalties_templates
+                WHERE market_contract = $1 AND recipients @> $3::jsonb
+                UNION ALL
+                SELECT collection_name, false AS in_founders, false AS in_templates, true AS in_attributes
+                FROM atomicmarket_royalties_attributes
+                WHERE market_contract = $1 AND recipients @> $3::jsonb
+            ) matches
+            GROUP BY matches.collection_name
+        ) grouped
+        LEFT JOIN atomicassets_collections col
+            ON (col.contract = $2 AND col.collection_name = grouped.collection_name)
+        ${authorClause}
+        ORDER BY grouped.collection_name ASC
+        LIMIT ${limitParam} OFFSET ${offsetParam}
+        `,
+        values
+    );
+
+    return result.rows.map(row => ({
+        collection_name: row.collection_name,
+        author: row.author ?? null,
+        in_founders: row.in_founders === true,
+        in_templates: row.in_templates === true,
+        in_attributes: row.in_attributes === true,
+    }));
+}
