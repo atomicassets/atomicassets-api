@@ -12,18 +12,19 @@ project follows semantic versioning.
 
 ## [2.8.2]
 
-The AtomicMarket filler tracks in-place supported-token contract updates, reconciles removed or updated delphioracle symbol pairs, and logs the new contract administration and royalty-recipient actions.
+The AtomicMarket filler tracks in-place supported-token contract updates, reconciles removed or updated delphioracle symbol pairs, logs the new contract administration and royalty-recipient actions, and exposes an indexed account royalty-collections endpoint.
 
 ### Upgrading
 
 - Image `ghcr.io/atomicassets/atomicassets-api:2.8.2`. The `2.8` and `latest` tags move to it.
-- No migration or configuration change is required.
+- Runs migration `2.0.14`, which builds three deferred `CONCURRENTLY` `jsonb_path_ops` GIN indexes on the AtomicMarket v2 royalty rule tables (`atomicmarket-deferred.sql`). See `UPGRADING.md` under `2.0.14 adds royalty recipient GIN indexes`.
 
 ### Features
 
 - The AtomicMarket filler updates `atomicmarket_tokens.token_contract` reversibly when an on-chain `config` delta changes the contract of an existing supported token symbol, reloads `supported_tokens` from Postgres on fork rollback so a canonical swap applies cleanly, and reconciles `token_contract` on conflict during fresh-database seeding. (#271)
-- The AtomicMarket filler reversibly deletes removed `atomicmarket_symbol_pairs` rows and updates changed pair mappings on `config` deltas (including `deldelphi`), reloads `supported_symbol_pairs` from Postgres on fork rollback, and reconciles pair mappings on conflict during fresh-database seeding.
-- The AtomicMarket log processor records `updconftoken`, `refundbal`, `freezetoken`, `deldelphi`, `regroyrecv`, and `delroyrecv` action traces. (#271)
+- The AtomicMarket filler reversibly updates changed `atomicmarket_symbol_pairs` mappings at `TABLE_CONFIG` (+10) and deletes removed pairs on `deldelphi` at `TABLE_CONFIG_CLEANUP` (+50, after `ACTION_UPDATE_SALE`), reloads `supported_symbol_pairs` from Postgres on fork rollback, and reconciles pair mappings on conflict during fresh-database seeding. (#273)
+- The AtomicMarket log processor records `updconftoken`, `refundbal`, `freezetoken`, `deldelphi`, `regroyrecv`, and `delroyrecv` action traces. (#271, #273)
+- Add `GET /atomicmarket/v1/royalties/accounts/:account/collections` (with optional `exclude_author=true` and `page`/`limit` pagination) backed by deferred `jsonb_path_ops` GIN indexes in migration `2.0.14`. (#274)
 
 ## [2.8.1]
 
