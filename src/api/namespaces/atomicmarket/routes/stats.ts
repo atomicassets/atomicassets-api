@@ -17,6 +17,7 @@ import {
     getSchemaStatsByCollectionV1Action,
     getSchemaStatsByCollectionV2Action,
     getStatsGraphAction,
+    getTemplateDepthAction,
     getMarketStatsAction, getStatsSalesAction, getTemplateStatsAction
 } from '../handlers/stats';
 
@@ -32,6 +33,8 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
     router.all('/v1/stats/accounts/:account', caching(), returnAsJSON(getAccountStatsAction, core));
 
     router.all('/v1/stats/templates', caching(), returnAsJSON(getTemplateStatsAction, core));
+
+    router.all('/v1/stats/templates/:template_id/depth', caching(), returnAsJSON(getTemplateDepthAction, core));
 
     router.all('/v1/stats/schemas/:collection_name', caching(), returnAsJSON(getSchemaStatsByCollectionV1Action, core));
 
@@ -49,6 +52,25 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
             token_contract: {type: 'string'},
             token_symbol: {type: 'string'},
             token_precision: {type: 'integer'}
+        }
+    };
+
+    const DepthSide = {
+        type: 'object',
+        properties: {
+            total: {type: 'string', description: 'Active orders across all price levels.'},
+            level_count: {type: 'string', description: 'Distinct prices before sampling. Compare with levels.length to detect sampling.'},
+            levels: {
+                type: 'array',
+                items: {
+                    type: 'object',
+                    properties: {
+                        price: {type: 'string', description: 'Integer amount in smallest settlement token units.'},
+                        count: {type: 'string', description: 'Orders at exactly this price.'},
+                        cumulative_count: {type: 'string', description: 'All bids at or above this price, or asks at or below it, including skipped levels.'}
+                    }
+                }
+            }
         }
     };
 
@@ -368,6 +390,41 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
                             results: {type: 'array', items: SchemaV2Result}
                         }
                     })
+                }
+            },
+            '/v1/stats/templates/{template_id}/depth': {
+                get: {
+                    tags: ['stats'],
+                    summary: 'Get active template buy offers and sales by settlement price',
+                    description: 'Bids descend and asks ascend from the best price. Each bundle counts once at its full price. ' +
+                        'Asks use current converted amounts, which can differ from indexed sale order. Empty sides have no levels and zero totals. ' +
+                        'Unknown or filtered templates return an empty book. Deleted templates are excluded by default.',
+                    parameters: [
+                        {name: 'template_id', in: 'path', required: true, schema: {type: 'string'}, example: '906983'},
+                        {name: 'symbol', in: 'query', required: true, description: 'Settlement token symbol', schema: {type: 'string'}, example: 'WAX'},
+                        {
+                            name: 'limit', in: 'query',
+                            description: 'Maximum levels per side. Larger books are sampled evenly by rank, retaining both endpoints and full cumulative counts.',
+                            schema: {type: 'integer', minimum: 2, maximum: 1000, default: 1000}
+                        },
+                        {name: 'collection_name', in: 'query', schema: {type: 'string'}},
+                        {name: 'schema_name', in: 'query', schema: {type: 'string'}},
+                        {name: 'include_deleted', in: 'query', schema: {type: 'boolean', default: false}},
+                        ...greylistFilterParameters
+                    ],
+                    responses: {
+                        ...getOpenAPI3Responses([200, 500], {
+                            type: 'object',
+                            properties: {
+                                template_id: {type: 'string'},
+                                symbol: SymbolResult,
+                                bids: DepthSide,
+                                asks: DepthSide,
+                                spread: {type: 'string', nullable: true, description: 'Best ask minus best bid in smallest token units. Negative for crossed books and null if either side is empty.'}
+                            }
+                        }),
+                        400: {description: 'Invalid template ID, unknown settlement symbol or invalid filter.'}
+                    }
                 }
             },
             '/v1/stats/templates': {
