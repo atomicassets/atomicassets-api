@@ -294,19 +294,40 @@ upgrade killed between versions resumes at the next one and repeats nothing.
 
 Deferred SQL is the exception. `CREATE INDEX CONCURRENTLY` cannot run inside a
 transaction, so those statements run after their own version has committed and
-advanced `dbinfo`. A process killed during one leaves an invalid index behind,
-and because `dbinfo` has moved past that version the runner never returns to it.
-Restarting the filler will not rebuild the index, whatever the deferred files say
-about re-runs being idempotent.
+advanced `dbinfo`. A process killed during one, or a statement that fails, can
+leave an invalid index behind, and the statements after it never run. Because
+`dbinfo` has moved past that version the runner never returns to it. Restarting
+the filler will not build what is missing, whatever the deferred files say about
+re-runs being idempotent.
 
-Recovery is manual. List the invalid indexes:
+Recovery is manual. PostgreSQL can still be running the interrupted build, so
+wait until `pg_stat_progress_create_index` lists no build for this database.
+Then check every index that the `*-deferred.sql` files of that version create. A
+list of invalid indexes alone is not enough, because an index that was never
+created does not appear in it. For `2.0.14`:
 
 ```sql
-SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+SELECT name, i.indisvalid
+FROM unnest(ARRAY[
+  'atomicmarket_royalties_config_founders_gin',
+  'atomicmarket_royalties_templates_recipients_gin',
+  'atomicmarket_royalties_attributes_recipients_gin'
+]) AS name
+LEFT JOIN pg_index i ON i.indexrelid = to_regclass(name)
+WHERE i.indisvalid IS NOT TRUE;
 ```
 
-Then drop each one and re-create it with the statement from that version's
-`*-deferred.sql`. Prefer letting a deferred phase finish.
+No rows means that all of them exist and are valid. A row with `f` is an invalid
+index: drop it with `DROP INDEX CONCURRENTLY`. A row with no value is an index
+that does not exist. Then run the whole deferred file again, outside a
+transaction:
+
+```sh
+psql <your connection options> -X -v ON_ERROR_STOP=1 \
+  -f definitions/migrations/2.0.14/atomicmarket-deferred.sql
+```
+
+Repeat the check afterwards. Prefer letting a deferred phase finish.
 
 ## Coming from `pinknetworkx/eosio-contract-api`
 

@@ -6,10 +6,18 @@
  * working on the ones already on chain, and it turns each of them into a
  * cancel: `purchasesale` declines the AtomicAssets offer, erases the sale and
  * charges the buyer nothing; `auctionbid`, `auctclaimbuy` and `auctclaimsel`
- * dissolve an auction neither side has claimed, refunding the standing bid and
- * returning the assets to the seller; `acceptbuyo` refunds the buyer and erases
- * the row, exactly like `declinebuyo`. Recording any of those as a trade puts a
- * sale that never happened in the database, so the processors ask here first.
+ * dissolve an auction neither side has claimed; `acceptbuyo` refunds the buyer
+ * and erases the row, exactly like `declinebuyo`. Recording any of those as a
+ * trade puts a sale that never happened in the database, so the processors ask
+ * here first.
+ *
+ * Contracts before v2.2.0 dissolve an auction in one action: the standing bid is
+ * refunded, the assets return to the seller and the row is erased. From v2.2.0
+ * an auction with a bid takes two. The first action refunds and clears the bid,
+ * and the contract keeps the row and the assets. A following `cancelauct`, which
+ * any account can send, returns the assets and erases the row. The index records
+ * the auction as canceled at the first action, and the owner of the assets in
+ * the AtomicAssets tables stays the market contract until the second.
  *
  * Two facts gate the rules, and both come from the in-memory state the handler
  * already keeps, so no extra database read is needed. The version comes from

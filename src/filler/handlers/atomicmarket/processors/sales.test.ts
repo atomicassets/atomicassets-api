@@ -34,6 +34,7 @@ function createMockCore(version: string | null, overrides: Record<string, any> =
         // exercise the asset count rather than the marker. legacy-bundles.test.ts
         // covers the marker itself.
         v2MarkerBlock: 1,
+        replacedSymbolPairs: [],
         ...overrides,
     };
 }

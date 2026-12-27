@@ -39,6 +39,7 @@ function createMockCore(overrides: Record<string, any> = {}, version?: string): 
         // version puts these tests under the bundle rules. The marker itself is
         // covered by legacy-bundles.test.ts and processors/config.integration.test.ts.
         v2MarkerBlock: version ? 1 : null,
+        replacedSymbolPairs: [],
     };
 }
 

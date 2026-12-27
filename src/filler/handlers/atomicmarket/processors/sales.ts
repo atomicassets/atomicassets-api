@@ -90,7 +90,7 @@ export function saleProcessor(core: AtomicMarketHandler, processor: DataProcesso
             // the 2026-04-09 WAX 10,000x current_usd incident. The early-out also
             // skips the JOIN below during catchup, when most rows are already SOLD.
             const existing = await db.query(
-                'SELECT state, listing_price, offer_id, assets_contract FROM atomicmarket_sales WHERE market_contract = $1 AND sale_id = $2',
+                'SELECT state, listing_price, listing_symbol, settlement_symbol, offer_id, assets_contract FROM atomicmarket_sales WHERE market_contract = $1 AND sale_id = $2',
                 [core.args.atomicmarket_account, trace.act.data.sale_id]
             );
 
@@ -131,14 +131,29 @@ export function saleProcessor(core: AtomicMarketHandler, processor: DataProcesso
             if (parseInt(trace.act.data.intended_delphi_median, 10) === 0) {
                 finalPrice = existing.rows[0].listing_price;
             } else {
-                const query = await db.query(
-                    'SELECT pair.invert_delphi_pair, delphi.base_precision, delphi.quote_precision, delphi.median_precision, sale.listing_price ' +
-                    'FROM atomicmarket_symbol_pairs pair, atomicmarket_sales sale, delphioracle_pairs delphi ' +
-                    'WHERE sale.market_contract = pair.market_contract AND sale.listing_symbol = pair.listing_symbol AND sale.settlement_symbol = pair.settlement_symbol AND ' +
-                    'pair.delphi_contract = delphi.contract AND pair.delphi_pair_name = delphi.delphi_pair_name AND ' +
-                    'sale.market_contract = $1 AND sale.sale_id = $2',
-                    [core.args.atomicmarket_account, trace.act.data.sale_id]
+                const sale = existing.rows[0];
+
+                // atomicmarket_symbol_pairs already holds the last mapping of the commit
+                // batch. A sale up to the block that replaced a mapping used the replaced one.
+                const replacedPair = core.replacedSymbolPairs.find(pair =>
+                    pair.listing_symbol === sale.listing_symbol &&
+                    pair.settlement_symbol === sale.settlement_symbol &&
+                    pair.last_block >= block.block_num
                 );
+
+                const query = replacedPair
+                    ? await db.query(
+                        'SELECT $3::boolean invert_delphi_pair, base_precision, quote_precision, median_precision ' +
+                        'FROM delphioracle_pairs WHERE contract = $1 AND delphi_pair_name = $2',
+                        [replacedPair.delphi_contract, replacedPair.delphi_pair_name, replacedPair.invert_delphi_pair]
+                    )
+                    : await db.query(
+                        'SELECT pair.invert_delphi_pair, delphi.base_precision, delphi.quote_precision, delphi.median_precision ' +
+                        'FROM atomicmarket_symbol_pairs pair, delphioracle_pairs delphi ' +
+                        'WHERE pair.delphi_contract = delphi.contract AND pair.delphi_pair_name = delphi.delphi_pair_name AND ' +
+                        'pair.market_contract = $1 AND pair.listing_symbol = $2 AND pair.settlement_symbol = $3',
+                        [core.args.atomicmarket_account, sale.listing_symbol, sale.settlement_symbol]
+                    );
 
                 if (query.rowCount === 0) {
                     logger.warn('AtomicMarket: Sale was purchased but could not find delphi pair (possible fork replay). sale_id=' + trace.act.data.sale_id);
@@ -148,10 +163,10 @@ export function saleProcessor(core: AtomicMarketHandler, processor: DataProcesso
                 const row = query.rows[0];
 
                 if (row.invert_delphi_pair) {
-                    finalPrice = Math.floor(parseInt(row.listing_price, 10) * parseInt(trace.act.data.intended_delphi_median, 10) *
+                    finalPrice = Math.floor(parseInt(sale.listing_price, 10) * parseInt(trace.act.data.intended_delphi_median, 10) *
                         Math.pow(10, row.quote_precision - row.base_precision - row.median_precision));
                 } else {
-                    finalPrice = Math.floor((parseInt(row.listing_price, 10) / parseInt(trace.act.data.intended_delphi_median, 10)) *
+                    finalPrice = Math.floor((parseInt(sale.listing_price, 10) / parseInt(trace.act.data.intended_delphi_median, 10)) *
                         Math.pow(10, row.median_precision + row.base_precision - row.quote_precision));
                 }
             }
