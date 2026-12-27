@@ -2,12 +2,10 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
     test: {
-        // Files share database fixtures and advisory-lock tests. Keep files and
-        // tests serial, with a fresh module environment for each file.
+        // Each file gets a fresh module environment. Tests inside a file run
+        // in order.
         pool: 'forks',
         isolate: true,
-        fileParallelism: false,
-        maxWorkers: 1,
         maxConcurrency: 1,
         sequence: { concurrent: false, hooks: 'list' },
         coverage: {
@@ -25,6 +23,9 @@ export default defineConfig({
                     setupFiles: ['./test/setup.ts'],
                     include: ['src/**/*.test.ts', 'test/**/*.test.ts'],
                     exclude: ['src/**/*.integration.test.ts'],
+                    // Unit files share no external state, so they run in parallel.
+                    fileParallelism: true,
+                    sequence: { groupOrder: 0 },
                     testTimeout: 5_000,
                     hookTimeout: 5_000,
                 },
@@ -36,6 +37,10 @@ export default defineConfig({
                     environment: 'node',
                     setupFiles: ['./test/setup.ts'],
                     include: ['src/**/*.integration.test.ts'],
+                    // Files share one database and take advisory locks, so they
+                    // run one at a time, after the unit project.
+                    fileParallelism: false,
+                    sequence: { groupOrder: 1 },
                     testTimeout: 30_000,
                     hookTimeout: 30_000,
                 },

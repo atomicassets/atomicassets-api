@@ -1,5 +1,6 @@
+import { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getTestPostgresConfig } from '../src/utils/test-config';
+import { getTestPostgresConfig, recreateTestDatabase } from '../src/utils/test-config';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -16,10 +17,23 @@ describe('test database configuration', () => {
         ['127.0.0.1', undefined],
         ['127.0.0.1', 'atomicassets'],
         ['127.0.0.1', 'test_db"; DROP DATABASE atomicassets; --'],
+        ['127.0.0.1', `${'a'.repeat(63)}_test`],
     ])('refuses unsafe host/database pair %s / %s', (host, database) => {
         vi.stubEnv('POSTGRES_TEST_HOST', host);
         vi.stubEnv('POSTGRES_TEST_DATABASE', database);
         expect(getTestPostgresConfig).toThrow('dedicated');
+    });
+
+    it.each([
+        ['database.example.com', 'test_atomicassets'],
+        ['127.0.0.1', 'atomicassets'],
+    ])('refuses to recreate %s / %s before connecting', async (host, database) => {
+        const query = vi.spyOn(Pool.prototype, 'query');
+        vi.stubEnv('POSTGRES_TEST_HOST', host);
+        vi.stubEnv('POSTGRES_TEST_DATABASE', database);
+        await expect(recreateTestDatabase()).rejects.toThrow('dedicated');
+        expect(query).not.toHaveBeenCalled();
+        query.mockRestore();
     });
 
     it('ignores runtime production database overrides', () => {

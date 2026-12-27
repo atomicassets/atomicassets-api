@@ -632,7 +632,8 @@ pnpm dev:filler    # rebuild + run filler with --trace-warnings
 
 Integration tests use only a dedicated local test database (Postgres 14+), plus
 a local Redis/Valkey instance. They never read operator connection configs.
-Create a disposable database first, then run:
+The Postgres user must be able to create databases. Set the connection, then run
+either command, in any order and as often as you like:
 
 ```sh
 export POSTGRES_TEST_HOST=127.0.0.1
@@ -647,11 +648,13 @@ pnpm test:integration:ci # initialize schema, then run integration tests
 pnpm test:e2e:ci         # initialize schema, then run unit + integration tests
 ```
 
-Initialization applies all migrations to the selected database; use a fresh,
-disposable database, never a live/shared database. The host must be a loopback
-address and the database name must start with `test_` / `test-` or end in `_test` /
-`-test`. Remote hosts and operator config fallbacks are refused. To repeat a run,
-recreate the disposable database before running initialization again.
+Initialization (`pnpm test:init-db`, the first step of each command above) drops
+and recreates the selected database, then applies all migrations. **Everything in
+that database is lost.** The host must be a loopback address and the database name
+must start with `test_` / `test-` or end in `_test` / `-test`. Remote hosts and
+operator config fallbacks are refused. A forwarded port also counts as loopback,
+so do not point these variables at a tunnel. Initialization fails while another
+session is connected to the database.
 
 `pnpm test:integration` runs against an already initialized test database and
 fails when prerequisites are missing. `pnpm test:watch` (also `dev:test:watch`)
@@ -660,10 +663,13 @@ watches unit tests. `pnpm test:coverage` produces unit coverage in `coverage/`
 covers both projects. The e2e command remains the combined unit/integration suite;
 there is no separate chain-backed e2e suite.
 
-Vitest runs test files and hooks serially with per-file module isolation. Keep
-transaction tests sequential: `txit` shares one PostgreSQL client and always
-rolls back after each test, including initialization or assertion failures.
-Sinon remains for the existing spies/stubs. Production still builds as CommonJS
+Vitest gives each test file its own process. Unit files run in parallel, so they
+must not share files, ports or other outside state. Integration files share one
+database and run one at a time. Keep transaction tests sequential: `txit` shares
+one PostgreSQL client and always rolls back after each test, including
+initialization or assertion failures.
+A fake Sinon clock must leave `nextTick` real, or the test worker can hang; lint
+checks this. Sinon remains for the existing spies/stubs. Production still builds as CommonJS
 with SWC; `@swc-node/register` also remains for `test:init-db`.
 
 

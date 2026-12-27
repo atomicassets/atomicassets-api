@@ -4,6 +4,10 @@ import tseslint from 'typescript-eslint';
 import eslintConfigPrettier from 'eslint-config-prettier';
 import globals from 'globals';
 
+// Type checks skip test files, so lint reports a test written for the old runner.
+const oldTestLibraries = '^(mocha|chai|chai-as-promised)(/|$)';
+const oldTestLibrariesMessage = 'Tests run on Vitest. Import describe, it, expect and the hooks from "vitest".';
+
 export default tseslint.config(
     {
         ignores: [
@@ -55,6 +59,18 @@ export default tseslint.config(
             'no-debugger': 'error',
             'prefer-const': 'error',
             'no-var': 'error',
+            'no-restricted-imports': ['error', {
+                patterns: [{ regex: oldTestLibraries, message: oldTestLibrariesMessage }],
+            }],
+            'no-restricted-syntax': ['error', {
+                selector: `:matches(CallExpression[callee.name="require"], ImportExpression) > Literal[value=/${oldTestLibraries.replaceAll('/', '\\/')}/]`,
+                message: oldTestLibrariesMessage,
+            }, {
+                // Node delivers messages between Vitest and its worker through
+                // process.nextTick. A faked one drops them and the run hangs.
+                selector: 'CallExpression[callee.property.name="useFakeTimers"][callee.object.name="sinon"]:not(:has(Property[key.name=/^to(Not)?Fake$/]))',
+                message: 'Pass { toNotFake: ["nextTick", "queueMicrotask"] } or an explicit toFake list, or the test worker can hang.',
+            }],
         },
     },
     {

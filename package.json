@@ -21,7 +21,7 @@
     "check-types": "tsc --noEmit",
     "knip": "knip",
     "clean": "rm -rf ./build/* && rm -rf ./logs/*",
-    "lint": "eslint \"src/**/*.ts\"",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
     "build": "swc src -d build --strip-leading-paths",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",

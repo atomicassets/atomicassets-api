@@ -66,7 +66,7 @@ describe('Large response queue', () => {
     });
 
     it('removes disconnected waiters and times out after five seconds', async () => {
-        const clock = sinon.useFakeTimers();
+        const clock = sinon.useFakeTimers({ toNotFake: ['nextTick', 'queueMicrotask'] });
         try {
             const queue = new ResponseQueue();
             const a = response();

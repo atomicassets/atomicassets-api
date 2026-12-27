@@ -10,7 +10,7 @@ describe('sale count cache', () => {
     let sequence = 0;
 
     beforeEach(() => {
-        clock = sinon.useFakeTimers();
+        clock = sinon.useFakeTimers({ toNotFake: ['nextTick', 'queueMicrotask'] });
         initListValidator({fetchOne: sinon.stub()} as any);
     });
 

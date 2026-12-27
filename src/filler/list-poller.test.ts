@@ -8,7 +8,7 @@ describe('list ID cache', () => {
     let clock: sinon.SinonFakeTimers;
 
     beforeEach(() => {
-        clock = sinon.useFakeTimers();
+        clock = sinon.useFakeTimers({ toNotFake: ['nextTick', 'queueMicrotask'] });
     });
 
     afterEach(() => {

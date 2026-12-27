@@ -1,16 +1,18 @@
 import { initBaseTables } from '../filler/upgrade-db';
 import PostgresConnection from '../connections/postgres';
 import logger from '../utils/winston';
-import { getTestPostgresConfig } from '../utils/test-config';
+import { getTestPostgresConfig, recreateTestDatabase } from '../utils/test-config';
 import * as fs from 'fs';
 import { handlers } from '../filler/handlers/loader';
 import { compareVersionString } from '../utils';
 
 async function main(): Promise<void> {
     const pg = getTestPostgresConfig();
-    const db = pg.database;
 
-    const connection = new PostgresConnection(pg.host, pg.port, pg.user, pg.password, db);
+    logger.info(`Recreating test database ${pg.database}`);
+    await recreateTestDatabase();
+
+    const connection = new PostgresConnection(pg.host, pg.port, pg.user, pg.password, pg.database);
 
     // Initialize base tables
     await initBaseTables(connection);
