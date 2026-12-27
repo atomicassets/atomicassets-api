@@ -115,9 +115,10 @@ export function auctionProcessor(core: AtomicMarketHandler, processor: DataProce
             );
 
             if (dissolved) {
-                // v2 cannot take a bid on a bundle: auctionbid refunds the standing bid,
-                // returns the assets to the seller and erases the auction. Record the
-                // cancel, and keep this bid out of the bid list because it never stood.
+                // v2 cannot take a bid on a bundle: auctionbid dissolves the auction.
+                // legacy-bundles.ts describes when the assets go back to the seller.
+                // Record the cancel, and keep this bid out of the bid list because it
+                // never stood.
                 // Buyer and price stay as the auction's last real state, the way
                 // cancelauct leaves them.
                 await db.update('atomicmarket_auctions', {
@@ -176,7 +177,7 @@ export function auctionProcessor(core: AtomicMarketHandler, processor: DataProce
 
             if (dissolved) {
                 // v2 dissolves an unclaimed bundle auction the buyer tries to claim: the
-                // bid is refunded, the assets go back to the seller and the row is erased.
+                // bid is refunded, and legacy-bundles.ts describes when the assets go back.
                 // An auction the seller already claimed is served by the normal claim
                 // below, which is what the version and claim check above admits.
                 await db.update('atomicmarket_auctions', {
@@ -212,7 +213,7 @@ export function auctionProcessor(core: AtomicMarketHandler, processor: DataProce
 
             if (dissolved) {
                 // v2 dissolves an unclaimed bundle auction the seller tries to claim: the
-                // bid is refunded, the assets go back to the seller and the row is erased.
+                // bid is refunded, and legacy-bundles.ts describes when the assets go back.
                 // An auction the buyer already claimed is paid out through the normal
                 // claim below, which is what the version and claim check above admits.
                 await db.update('atomicmarket_auctions', {
