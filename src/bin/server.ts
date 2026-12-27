@@ -1,5 +1,5 @@
 import ConnectionManager from '../connections/manager';
-import logger from '../utils/winston';
+import logger from '../utils/logger';
 import { IConnectionsConfig, IServerConfig } from '../types/config';
 import Api from '../api/api';
 import {MetricsServer} from '../metrics/server';
@@ -74,7 +74,7 @@ const connection = new ConnectionManager(connectionConfig);
         });
         const server = new Api(serverConfig, connection, httpMetrics);
         if (serverConfig.metrics_port) {
-            new MetricsServer(serverConfig.metrics_port, connection, 'api', {}, httpMetrics).serve();
+            new MetricsServer(serverConfig.metrics_port, connection, 'api', {queryPool: server.queryPool}, httpMetrics).serve();
         }
         await server.listen();
     } catch (e) {

@@ -12,7 +12,6 @@ import {
 } from '../types/actions';
 import { preventInt64Overflow } from '../../../../utils/binary';
 import { normalizeMarketplace } from '../../../../utils/marketplace';
-import logger from '../../../../utils/winston';
 
 export function templateBuyofferProcessor(core: AtomicMarketHandler, processor: DataProcessor, notifier: ApiNotificationSender): () => any {
     const destructors: Array<() => any> = [];
@@ -21,13 +20,6 @@ export function templateBuyofferProcessor(core: AtomicMarketHandler, processor: 
     destructors.push(processor.onActionTrace(
         contract, 'lognewtbuyo',
         async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<LogNewTemplateBuyofferActionData>): Promise<void> => {
-            // fix issue that action could be called by a different account
-            if (trace.act.authorization.find(authorization => authorization.actor !== core.args.atomicmarket_account)) {
-                logger.warn('Received lognewbuyoffer from invalid authorization');
-
-                return;
-            }
-
             await db.insert('atomicmarket_template_buyoffers', {
                 market_contract: core.args.atomicmarket_account,
                 buyoffer_id: trace.act.data.buyoffer_id,

@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import {Counter, Histogram} from 'prom-client';
 
@@ -7,7 +6,7 @@ import ApiNotificationSender from './notifier';
 import {decodeNotificationMessage, NotificationEnvelope} from './notification-format';
 import {EosioActionTrace, EosioContractRow, EosioTransaction} from '../types/eosio';
 import {ShipBlock} from '../types/ship';
-import logger from '../utils/winston';
+import logger from '../utils/logger';
 import {
     notificationBatchesSkipped,
     notificationBytesPublished,

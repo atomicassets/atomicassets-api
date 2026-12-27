@@ -2,7 +2,8 @@ import * as fs from 'fs';
 import { Pool, PoolClient } from 'pg';
 
 import { ContractHandler } from '../interfaces';
-import logger from '../../../utils/winston';
+import logger from '../../../utils/logger';
+import { encodeDatabaseName } from '../../utils';
 import { positiveIntEnv } from '../../../utils/env';
 import { ConfigTableRow } from './types/tables';
 import Filler  from '../../filler';
@@ -18,6 +19,7 @@ import { marketplaceProcessor } from './processors/marketplaces';
 import { saleProcessor } from './processors/sales';
 import { buyofferProcessor } from './processors/buyoffers';
 import { bonusfeeProcessor } from './processors/bonusfees';
+import { fetchOraclePair, insertOraclePairRow } from '../delphioracle/pairs';
 import { JobQueuePriority } from '../../jobqueue';
 import { templateBuyofferProcessor } from './processors/template-buyoffers';
 import { royaltyProcessor } from './processors/royalties';
@@ -624,11 +626,20 @@ export enum AtomicMarketUpdatePriority {
     ACTION_UPDATE_BUYOFFER = ATOMICMARKET_BASE_PRIORITY + 40,
     ACTION_UPDATE_TEMPLATE_BUYOFFER = ATOMICMARKET_BASE_PRIORITY + 40,
     ACTION_LOG_ROYALTIES = ATOMICMARKET_BASE_PRIORITY + 40,
-    // Runs strictly after ACTION_UPDATE_SALE (+40) so deldelphi in the same
-    // db_group_blocks batch never deletes a symbol pair before an earlier
-    // purchasesale in the batch settles against it.
-    TABLE_CONFIG_CLEANUP = ATOMICMARKET_BASE_PRIORITY + 50,
     LOGS = ATOMICMARKET_BASE_PRIORITY
+}
+
+/**
+ * A symbol pair mapping that a config delta removed or changed, and the last
+ * block it still prices.
+ */
+export interface ReplacedSymbolPair {
+    listing_symbol: string;
+    settlement_symbol: string;
+    delphi_contract: string;
+    delphi_pair_name: string;
+    invert_delphi_pair: boolean;
+    last_block: number;
 }
 
 export default class AtomicMarketHandler extends ContractHandler {
@@ -644,6 +655,12 @@ export default class AtomicMarketHandler extends ContractHandler {
     // this database and the rules stay off: see legacy-bundles.ts for why the
     // stored version cannot gate them alone.
     v2MarkerBlock: number | null = null;
+
+    // Mappings replaced in the commit batch being executed, in block order. The
+    // queue applies every config delta of a batch before the first sale of it,
+    // so a sale from an earlier block looks its mapping up here
+    // (processors/sales.ts). Emptied when the batch commits.
+    replacedSymbolPairs: ReplacedSymbolPair[] = [];
 
     static async setup(client: PoolClient): Promise<boolean> {
         const existsQuery = await client.query(
@@ -809,8 +826,39 @@ export default class AtomicMarketHandler extends ContractHandler {
             }
 
             // Seed supported symbol pairs from chain config, updating mapping fields if
-            // a pre-existing row predates a delphi pair change.
+            // a pre-existing row predates a delphi pair change. Each one needs its
+            // oracle pair, and the oracle handler loads only the first ones.
+            const oracleQuery = await client.query(
+                'SELECT delphi_pair_name FROM delphioracle_pairs WHERE contract = $1',
+                [config.delphioracle_account]
+            );
+            const oraclePairs = new Set<string>(oracleQuery.rows.map(row => row.delphi_pair_name));
+            let headBlock: number | undefined;
+
             for (const pair of config.supported_symbol_pairs) {
+                const pairName = encodeDatabaseName(pair.delphi_pair_name);
+
+                if (!oraclePairs.has(pairName)) {
+                    headBlock ??= Number(String((await this.connection.chain.rpc.get_info()).head_block_num));
+
+                    const row = await fetchOraclePair(
+                        this.connection.chain.rpc, config.delphioracle_account, pair.delphi_pair_name, headBlock
+                    );
+
+                    if (row === null) {
+                        logger.warn(
+                            'AtomicMarket: skipping symbol pair ' + pair.listing_symbol + ':' + pair.settlement_symbol +
+                            ', the chain does not have its delphi pair ' + pair.delphi_pair_name + ' of ' +
+                            config.delphioracle_account + ' in a usable form'
+                        );
+
+                        continue;
+                    }
+
+                    await insertOraclePairRow(client, row);
+                    oraclePairs.add(pairName);
+                }
+
                 await client.query(
                     'INSERT INTO atomicmarket_symbol_pairs (market_contract, listing_symbol, settlement_symbol, delphi_contract, delphi_pair_name, invert_delphi_pair) ' +
                     'VALUES ($1, $2, $3, $4, $5, $6) ' +
@@ -821,7 +869,7 @@ export default class AtomicMarketHandler extends ContractHandler {
                         pair.listing_symbol.split(',')[1],
                         pair.settlement_symbol.split(',')[1],
                         config.delphioracle_account,
-                        pair.delphi_pair_name,
+                        pairName,
                         pair.invert_delphi_pair
                     ]
                 );
@@ -893,6 +941,11 @@ export default class AtomicMarketHandler extends ContractHandler {
 
     async register(processor: DataProcessor, notifier: ApiNotificationSender): Promise<() => any> {
         const destructors: Array<() => any> = [];
+
+        destructors.push(processor.registerContractLogs(this.args.atomicmarket_account, [
+            'lognewsale', 'lognewauct', 'lognewbuyo', 'lognewtbuyo', 'logsalestart', 'logauctstart',
+            'logroyfound', 'logroytempl', 'logroyattr', 'logroydust'
+        ]));
 
         // Dedicated pool for long-running maintenance jobs (sales_filters, template_prices).
         // The main pool's 30s statement_timeout is too short and SET LOCAL is ineffective

@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Client } from 'pg';
 import {
     createActionTrace,
@@ -39,6 +38,7 @@ function createMockCore(overrides: Record<string, any> = {}, version?: string): 
         // version puts these tests under the bundle rules. The marker itself is
         // covered by legacy-bundles.test.ts and processors/config.integration.test.ts.
         v2MarkerBlock: version ? 1 : null,
+        replacedSymbolPairs: [],
     };
 }
 
@@ -48,13 +48,13 @@ describe('saleProcessor', () => {
     let db: ContractDBTransaction;
     let destroyProcessor: () => any;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 

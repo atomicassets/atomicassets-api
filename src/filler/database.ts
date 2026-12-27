@@ -8,9 +8,9 @@ import { ShipBlock } from '../types/ship';
 import { eosioTimestampToDate } from '../utils/eosio';
 import { arrayChunk, arraysEqual } from '../utils';
 import { positiveIntEnv } from '../utils/env';
-import logger from '../utils/winston';
+import logger from '../utils/logger';
 import { EosioActionTrace, EosioTransaction } from '../types/eosio';
-import { encodeDatabaseJson } from './utils';
+import { encodeDatabaseJson, encodeDatabaseParameter } from './utils';
 
 // Per-transaction statement_timeout for the block WRITER, raised via `SET LOCAL`
 // inside each writer transaction (see ContractDBTransaction.begin()).
@@ -115,6 +115,17 @@ function deserializeValue(value: SerializedValue): any {
     return value.data;
 }
 
+// The log holds json columns as the values the driver read. They go back as json
+// text, because the driver writes a list as a Postgres array.
+function deserializeRow(row: Record<string, any>, columns: Map<string, ColumnMeta>): void {
+    for (const key of Object.keys(row)) {
+        const value = deserializeValue(row[key]);
+        const isJson = /^jsonb?$/.test(columns.get(key)?.pgType ?? '');
+
+        row[key] = isJson && value !== null && value !== undefined ? encodeDatabaseJson(value) : value;
+    }
+}
+
 function compareValues(value1: any, value2: any): boolean {
     const serializedValue1 = serializeValue(value1);
     const serializedValue2 = serializeValue(value2);
@@ -144,7 +155,9 @@ function buildPrimaryCondition(values: {[key: string]: any}, primaryKey: string[
 }
 
 export interface ColumnMeta {
-    pgType: string;   // format_type() output - directly usable as a cast target
+    // format_type() without the length: a cast to varchar(n) cuts a longer value
+    // silently, while the assignment to the column raises an error.
+    pgType: string;
     isArray: boolean; // array-typed column (typcategory 'A')
     notNull: boolean;
 }
@@ -180,7 +193,7 @@ export function __resetColumnMetaCache(): void {
 async function loadColumnMeta(client: PoolClient, table: string): Promise<Map<string, ColumnMeta>> {
     const res = await client.query(
         `SELECT a.attname AS name,
-                format_type(a.atttypid, a.atttypmod) AS pg_type,
+                format_type(a.atttypid, -1) AS pg_type,
                 (t.typcategory = 'A') AS is_array,
                 a.attnotnull AS not_null
            FROM pg_attribute a
@@ -214,6 +227,21 @@ export function isPkCondition(condition: Condition, primaryKey: string[]): boole
     const expected = primaryKey.map((key, i) => key + ' = $' + (i + 1)).join(' AND ');
     return normalized === expected && condition.values.length === primaryKey.length;
 }
+
+function rowKey(row: Record<string, any>, primaryKey: string[]): string {
+    return primaryKey.map(key => String(row[key])).join('\0');
+}
+
+function lastRowPerKey(rows: Record<string, any>[], primaryKey: string[]): Record<string, any>[] {
+    if (rows.length < 2 || primaryKey.length === 0) {
+        return rows;
+    }
+
+    return [...new Map(rows.map(row => [rowKey(row, primaryKey), row])).values()];
+}
+
+// Parameters in one statement. A longer insert is split.
+const MAX_QUERY_PARAMETERS = 65535;
 
 export class WriteBuffer {
     private pending: Map<string, {
@@ -259,7 +287,7 @@ export class WriteBuffer {
         // and if they occur the error is expected behavior.
         if (primaryKey.length > 0 && onConflict !== 'error') {
             for (const row of normalizedRows) {
-                const pkHash = primaryKey.map(k => String(row[k])).join('\0');
+                const pkHash = rowKey(row, primaryKey);
                 const existing = batch.pkIndex.get(pkHash);
                 if (existing !== undefined) {
                     batch.rows[existing] = row;
@@ -276,7 +304,7 @@ export class WriteBuffer {
     async flush(tx: ContractDBTransaction, lock: boolean = true): Promise<void> {
         for (const [, batch] of this.pending) {
             const numColumns = Object.keys(batch.rows[0]).length;
-            const chunkSize = Math.min(Math.floor(65535 / numColumns), 500);
+            const chunkSize = Math.min(Math.floor(MAX_QUERY_PARAMETERS / numColumns), 500);
             const chunks = arrayChunk(batch.rows, chunkSize);
             for (const chunk of chunks) {
                 await tx.insertDirect(batch.table, chunk, batch.primaryKey,
@@ -535,6 +563,13 @@ export class ContractDBTransaction {
         }
     }
 
+    // Buffered rows open no transaction before commit() flushes them, and the
+    // reader position belongs in the transaction that stores them.
+    hasWrites(): boolean {
+        return this.inTransaction || this.actionLogs.length > 0 ||
+            !!this.writeBuffer?.totalRows || !!this.updateBuffer?.totalRows;
+    }
+
     async query(queryStr: string, values: any[] = [], lock: boolean = true): Promise<QueryResult> {
         await this.acquireLock(lock);
 
@@ -561,7 +596,11 @@ export class ContractDBTransaction {
             return { rowCount, rows: [], command: 'INSERT', oid: 0, fields: [] } as QueryResult;
         }
 
-        return this.insertDirect(table, values, primaryKey, reversible, lock, onConflict, updateBlacklist);
+        // The write buffer keeps the last of several rows with one key, and a
+        // direct upsert keeps the same row.
+        const rows = onConflict === 'update' && Array.isArray(values) ? lastRowPerKey(values, primaryKey) : values;
+
+        return this.insertDirect(table, rows, primaryKey, reversible, lock, onConflict, updateBlacklist);
     }
 
     async insertDirect(
@@ -588,6 +627,21 @@ export class ContractDBTransaction {
             }
 
             const keys = Object.keys(insertValues[0]);
+
+            if (keys.length > 0 && insertValues.length * keys.length > MAX_QUERY_PARAMETERS) {
+                const parts: QueryResult[] = [];
+
+                for (const part of arrayChunk(insertValues, Math.floor(MAX_QUERY_PARAMETERS / keys.length))) {
+                    parts.push(await this.insertDirect(table, part, primaryKey, reversible, false, onConflict, updateBlacklist));
+                }
+
+                return {
+                    ...parts[0],
+                    rowCount: parts.reduce((total, part) => total + part.rowCount, 0),
+                    rows: parts.flatMap(part => part.rows),
+                };
+            }
+
             const queryValues = [];
             const queryRows = [];
 
@@ -997,8 +1051,8 @@ export class ContractDBTransaction {
 
         return {
             operation, table,
-            values: JSON.stringify(serializedValues),
-            condition: JSON.stringify(serializedCondition),
+            values: encodeDatabaseJson(serializedValues),
+            condition: encodeDatabaseJson(serializedCondition),
             block_num: this.currentBlock, reader: this.name
         };
     }
@@ -1052,16 +1106,14 @@ export class ContractDBTransaction {
                     }
 
                     if (values !== null) {
+                        const columns = await getColumnMeta(this.client, row.table);
+
                         if (Array.isArray(values)) {
                             for (const value of values) {
-                                for (const key of Object.keys(value)) {
-                                    value[key] = deserializeValue(value[key]);
-                                }
+                                deserializeRow(value, columns);
                             }
                         } else {
-                            for (const key of Object.keys(values)) {
-                                values[key] = deserializeValue(values[key]);
-                            }
+                            deserializeRow(values, columns);
                         }
                     }
 
@@ -1281,7 +1333,7 @@ export class ContractDBTransaction {
         try {
             logger.debug('contract db query: ' + queryText, values);
 
-            return await this.client.query(queryText, values);
+            return await this.client.query(queryText, encodeDatabaseParameter(values));
         } catch (error) {
             logger.error('Failed to execute SQL query ', {queryText, values, error});
 

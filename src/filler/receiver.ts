@@ -3,7 +3,7 @@ import PQueue from 'p-queue';
 import { EOSJsDeserializer, StateHistoryConnection } from '@atomichub/antelope-ship-utils';
 import type { IBlockRequest, IShipConsumer } from '@atomichub/antelope-ship-utils';
 
-import logger from '../utils/winston';
+import logger from '../utils/logger';
 import ConnectionManager from '../connections/manager';
 import { IReaderConfig } from '../types/config';
 import { ShipBlock, ShipBlockResponse, ShipTableDelta, ShipTransactionTrace } from '../types/ship';
@@ -23,11 +23,15 @@ import { ContractHandler } from './handlers/interfaces';
 import ApiNotificationSender from './notifier';
 import Semaphore from '../utils/semaphore';
 import { ModuleLoader } from './modules';
+import { encodeDatabaseName, encodeRecordNames } from './utils';
+import { countSkippedRecord, SkippedRecordReason } from '../metrics/filler-records';
 
 type AbiCache = {
     abi: ABI,
     block_num: number,
-    json: any
+    json: any,
+    // Set for the ABI the node returned because the contract has no recorded one.
+    current?: true
 };
 
 type ContractDataEstimation = {
@@ -36,7 +40,21 @@ type ContractDataEstimation = {
     block_num: number
 };
 
+const SKIP_WARNING_INTERVAL_MS = 60_000;
+
+function isAuthorizedByContract(act: EosioAction): boolean {
+    return !!act.authorization?.some(authorization => authorization.actor === act.account);
+}
+
+function listsAction(abi: ABI, action: string): boolean {
+    return abi.actions.some(row => String(row.name) === action);
+}
+
 export default class StateReceiver implements IShipConsumer {
+    // Time of the last warning per contract and reason. The counter has every
+    // skipped record, the log only a sample.
+    private readonly skipWarnings = new Map<string, number>();
+
     currentBlock = 0;
     headBlock = 0;
     lastIrreversibleBlock = 0;
@@ -377,7 +395,7 @@ export default class StateReceiver implements IShipConsumer {
                 await this.processor.executeHeadQueue(db);
 
                 if (
-                    db.inTransaction || isReversible ||
+                    db.hasWrites() || isReversible ||
                     this.processor.getState() === ProcessingState.HEAD ||
                     resp.this_block.block_num - this.lastBlockUpdate > 500
                 ) {
@@ -421,17 +439,41 @@ export default class StateReceiver implements IShipConsumer {
             return;
         }
 
+        if (processingInfo.process && this.isUnauthorizedLog(trace.act)) {
+            this.skipRecord('unauthorized_log', trace.act.account, {
+                name: trace.act.name, block_num: block.block_num, tx_id: tx.id
+            });
+
+            return;
+        }
+
         if (processingInfo.deserialize) {
             const abi = await this.fetchContractAbi(trace.act.account, block.block_num);
 
             if (trace.act.data.json && trace.act.data.block_num === abi.block_num) {
                 trace.act.data = trace.act.data.json;
             } else {
+                const contractAbi = await this.fetchContractAbiObj(trace.act.account, block.block_num);
+
+                // There is no type to decode an unlisted action with. One the contract authorized
+                // can be a log whose loss would go unnoticed, so it is not skipped here. Neither
+                // is one under a later recorded ABI, which is not the ABI of this block. Without
+                // any recorded ABI the current one decides, and the skip has its own reason.
+                if (
+                    (abi.block_num >= 0 || abi.current) &&
+                    !listsAction(contractAbi, trace.act.name) && !isAuthorizedByContract(trace.act)
+                ) {
+                    this.skipRecord(abi.current ? 'unlisted_action_current_abi' : 'unlisted_action', trace.act.account, {
+                        name: trace.act.name, block_num: block.block_num, tx_id: tx.id, abi_block_num: abi.block_num
+                    });
+
+                    return;
+                }
+
                 logger.info('Received trace from outdated ABI. Deserializing in sync mode.', {
                     account: trace.act.account, name: trace.act.name
                 });
 
-                const contractAbi = await this.fetchContractAbiObj(trace.act.account, block.block_num);
                 const type = await this.getActionAbiType(trace.act.account, trace.act.name, block.block_num);
 
                 if (contractAbi && type) {
@@ -453,16 +495,22 @@ export default class StateReceiver implements IShipConsumer {
             } else if (trace.act.account === 'eosio' && trace.act.name === 'setabi') {
                 await this.handleAbiUpdate(block, trace.act);
             } else {
-                logger.debug('Trace for reader ' + this.config.name + ' received', {
-                    contract: trace.act.account, action: trace.act.name, data: trace.act.data
-                });
+                if (logger.isLevelEnabled('debug')) {
+                    logger.debug('Trace for reader ' + this.config.name + ' received', {
+                        contract: trace.act.account, action: trace.act.name, data: trace.act.data
+                    });
+                }
+
+                encodeRecordNames(trace.act.data);
 
                 this.processor.processActionTrace(block, tx, trace);
             }
         } else if (processingInfo.process) {
-            logger.debug('Trace for reader ' + this.config.name + ' received', {
-                contract: trace.act.account, action: trace.act.name
-            });
+            if (logger.isLevelEnabled('debug')) {
+                logger.debug('Trace for reader ' + this.config.name + ' received', {
+                    contract: trace.act.account, action: trace.act.name
+                });
+            }
 
             // @ts-ignore
             trace.act.data = typeof trace.act.data === 'string' ? trace.act.data : binToHex(trace.act.data);
@@ -495,6 +543,14 @@ export default class StateReceiver implements IShipConsumer {
                     try {
                         delta.value = deserializeEosioType(type, delta.value.binary, contractAbi);
                     } catch (e) {
+                        if (processingInfo.skipUndecodable) {
+                            this.skipRecord('undecodable_row', delta.code, {
+                                table: delta.table, scope: delta.scope, primary_key: delta.primary_key, block_num: block.block_num
+                            });
+
+                            return;
+                        }
+
                         logger.error(
                             'Failed to deserialize contract row in sync mode ' +
                             delta.code + ':' + delta.table + ' (abi version: ' + abi.block_num + ')', e
@@ -505,21 +561,46 @@ export default class StateReceiver implements IShipConsumer {
                 }
             }
 
-            logger.debug('Contract row for reader ' + this.config.name + ' received', {
-                contract: delta.code, table: delta.table, scope: delta.scope, value: delta.value
-            });
+            if (logger.isLevelEnabled('debug')) {
+                logger.debug('Contract row for reader ' + this.config.name + ' received', {
+                    contract: delta.code, table: delta.table, scope: delta.scope, value: delta.value
+                });
+            }
+
+            encodeRecordNames(delta.value);
+            delta.scope = encodeDatabaseName(delta.scope);
 
             this.processor.processContractRow(block, delta);
         } else if (processingInfo.process) {
-            logger.debug('Contract row for reader ' + this.config.name + ' received', {
-                contract: delta.code, table: delta.table, scope: delta.scope
-            });
+            if (logger.isLevelEnabled('debug')) {
+                logger.debug('Contract row for reader ' + this.config.name + ' received', {
+                    contract: delta.code, table: delta.table, scope: delta.scope
+                });
+            }
 
             // @ts-ignore
             delta.value = typeof delta.value.binary === 'string' ? delta.value.binary : binToHex(delta.value.binary);
 
             this.processor.processContractRow(block, delta);
         }
+    }
+
+    private isUnauthorizedLog(act: EosioAction): boolean {
+        return this.processor.isContractLog(act.account, act.name) && !isAuthorizedByContract(act);
+    }
+
+    private skipRecord(reason: SkippedRecordReason, contract: string, details: Record<string, unknown>): void {
+        countSkippedRecord(this.name, contract, reason);
+
+        const key = contract + ':' + reason;
+        const now = Date.now();
+
+        if (now - (this.skipWarnings.get(key) ?? 0) < SKIP_WARNING_INTERVAL_MS) {
+            return;
+        }
+
+        this.skipWarnings.set(key, now);
+        logger.warn('Skipping a record of ' + contract + ' (' + reason + ')', details);
     }
 
     private async handleAbiUpdate(block: ShipBlock, action: EosioAction): Promise<void> {
@@ -547,9 +628,17 @@ export default class StateReceiver implements IShipConsumer {
                     ]
                 );
 
-                logger.info('ABI updated for contract ' + action.data.account + ' at block #' + block.block_num);
+                if (this.processor.tracksContractAccount(action.data.account)) {
+                    logger.info('ABI updated for contract ' + action.data.account + ' at block #' + block.block_num);
+                } else if (logger.isLevelEnabled('debug')) {
+                    logger.debug('ABI updated for untracked contract ' + action.data.account + ' at block #' + block.block_num);
+                }
             } catch (e) {
-                logger.info('ABI ' + action.data.account + ' already in cache. Ignoring ABI update');
+                if (e?.code === '23505') {
+                    logger.debug('ABI ' + action.data.account + ' already in cache. Ignoring ABI update', e);
+                } else {
+                    logger.error('Could not persist ABI update for contract ' + action.data.account, e);
+                }
             }
         } else {
             logger.error('Could not update ABI for contract because action could not be deserialized');
@@ -564,9 +653,17 @@ export default class StateReceiver implements IShipConsumer {
                     [action.data.account, block.block_num, eosioTimestampToDate(block.timestamp).getTime()]
                 );
 
-                logger.info('Code updated for contract ' + action.data.account + ' at block #' + block.block_num);
+                if (this.processor.tracksContractAccount(action.data.account)) {
+                    logger.info('Code updated for contract ' + action.data.account + ' at block #' + block.block_num);
+                } else if (logger.isLevelEnabled('debug')) {
+                    logger.debug('Code updated for untracked contract ' + action.data.account + ' at block #' + block.block_num);
+                }
             } catch (e) {
-                logger.info('Code ' + action.data.account + ' already in cache. Ignoring code update');
+                if (e?.code === '23505') {
+                    logger.debug('Code ' + action.data.account + ' already in cache. Ignoring code update', e);
+                } else {
+                    logger.error('Could not persist code update for contract ' + action.data.account, e);
+                }
             }
         } else {
             logger.error('Could not update contract code because action could not be deserialized');
@@ -589,9 +686,18 @@ export default class StateReceiver implements IShipConsumer {
 
             const processingInfo = this.processor.actionTraceNeeded(act.account, act.name);
 
+            if (processingInfo.process && this.isUnauthorizedLog(act)) {
+                continue;
+            }
+
             if (processingInfo.deserialize && this.modules.checkRawTrace(blockNum, row.tx, row.trace)) {
                 try {
                     const abi = await this.fetchContractAbi(act.account, blockNum);
+
+                    if (abi.abi && !listsAction(abi.abi, act.name) && !isAuthorizedByContract(act)) {
+                        continue;
+                    }
+
                     const type = getActionAbiType(abi.json, act.account, act.name);
 
                     act.data = <any>{
@@ -649,6 +755,7 @@ export default class StateReceiver implements IShipConsumer {
         }
 
         let abiJson: any, abiBlock: number;
+        let current = false;
 
         let rawAbi = await this.database.fetchAbi(contract, blockNum);
 
@@ -677,6 +784,7 @@ export default class StateReceiver implements IShipConsumer {
                 try {
                     abiJson = (await this.connection.chain.rpc.get_abi(contract)).abi;
                     abiBlock = -1;
+                    current = true;
                 } catch (e) {
                     logger.warn('Could not fetch ABI of ' + contract, e);
                 }
@@ -686,7 +794,8 @@ export default class StateReceiver implements IShipConsumer {
         const cache: AbiCache = {
             json: abiJson ? abiJson : null,
             abi: abiJson ? (abiJson instanceof ABI ? abiJson : ABI.from(abiJson)) : null,
-            block_num: abiBlock
+            block_num: abiBlock,
+            ...(current && { current })
         };
 
         if (cache.abi === null) {

@@ -1,13 +1,14 @@
-import 'mocha';
-import {expect} from 'chai';
+import { afterEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import PQueue from 'p-queue';
+import { ABI, Serializer } from '@wharfkit/antelope';
 
 import Semaphore from '../utils/semaphore';
 import StateReceiver from './receiver';
 import { ShipBlockResponse } from '../types/ship';
 import { ProcessingState } from './processor';
-import logger from '../utils/winston';
+import logger from '../utils/logger';
+import { recordsSkipped, resetFillerRecordMetrics } from '../metrics/filler-records';
 
 /**
  * Build a minimal StateReceiver-like object that has the fields used
@@ -276,6 +277,7 @@ describe('StateReceiver', () => {
                 rollbackReversibleBlocks: rollbackSpy,
                 abort: sinon.stub().resolves(),
                 insert: sinon.stub().resolves(),
+                hasWrites: () => true,
                 commit: sinon.stub().resolves(),
             });
 
@@ -303,6 +305,7 @@ describe('StateReceiver', () => {
                 rollbackReversibleBlocks: rollbackSpy,
                 abort: sinon.stub().resolves(),
                 insert: sinon.stub().resolves(),
+                hasWrites: () => true,
                 commit: sinon.stub().resolves(),
                 clearForkDatabase: sinon.stub().resolves(),
                 updateReaderPosition: sinon.stub().resolves(),
@@ -492,12 +495,231 @@ describe('StateReceiver', () => {
         });
     });
 
+    describe('actions missing from the contract ABI', () => {
+        const abi = ABI.from({
+            version: 'eosio::abi/1.1',
+            structs: [{ name: 'setversion', base: '', fields: [{ name: 'new_version', type: 'string' }] }],
+            actions: [{ name: 'setversion', type: 'setversion', ricardian_contract: '' }],
+        });
+
+        function createTraceStub(cachedAbi: ABI | null, abiBlock: number = 100): { receiver: any; handled: any[] } {
+            const receiver = Object.create(StateReceiver.prototype);
+            const handled: any[] = [];
+
+            receiver.name = 'test-reader';
+            receiver.skipWarnings = new Map();
+            receiver.config = { name: 'test-reader' };
+            receiver.abis = { atomicmarket: { json: cachedAbi, abi: cachedAbi, block_num: abiBlock } };
+            receiver.modules = { checkTrace: () => true, checkRawTrace: () => true };
+            receiver.processor = {
+                actionTraceNeeded: () => ({ process: true, deserialize: true }),
+                isContractLog: (_contract: string, action: string) => action === 'logroyfound',
+                processActionTrace: (_block: any, _tx: any, trace: any) => handled.push(trace.act),
+            };
+
+            return { receiver, handled };
+        }
+
+        function makeTrace(name: string, binary: Uint8Array, actors: string[] = ['someaccount1']): any {
+            return {
+                act: {
+                    account: 'atomicmarket', name, data: { binary, block_num: null, json: null },
+                    authorization: actors.map(actor => ({ actor, permission: 'active' }))
+                }
+            };
+        }
+
+        async function skipCount(reason: string): Promise<number> {
+            const { values } = await recordsSkipped.get();
+
+            return values.find(row => row.labels.reason === reason)?.value ?? 0;
+        }
+
+        const block: any = { block_num: 200 };
+        const tx: any = { id: 'a'.repeat(64) };
+        const payload = Serializer.encode({ abi, type: 'setversion', object: { new_version: '1.3.6' } }).array;
+
+        afterEach(() => {
+            sinon.restore();
+            resetFillerRecordMetrics();
+        });
+
+        it('skips the trace with a warning and still handles the next one', async () => {
+            const { receiver, handled } = createTraceStub(abi);
+            const warn = sinon.stub(logger, 'warn');
+
+            await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1, 2, 3])), tx);
+            await receiver.handleActionTrace(block, makeTrace('setversion', payload), tx);
+
+            expect(handled.map(act => [act.name, act.data])).to.deep.equal([['setversion', { new_version: '1.3.6' }]]);
+            expect(warn.callCount).to.equal(1);
+            expect(warn.firstCall.args[0]).to.include('atomicmarket').and.to.include('unlisted_action');
+            expect(warn.firstCall.args[1]).to.deep.include({ name: 'unlisted', block_num: 200, tx_id: tx.id });
+        });
+
+        it('treats an empty or missing authorization list as not authorized', async () => {
+            const { receiver, handled } = createTraceStub(abi);
+            sinon.stub(logger, 'warn');
+            const missing = makeTrace('unlisted', new Uint8Array([1]));
+            delete missing.act.authorization;
+
+            await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1]), []), tx);
+            await receiver.handleActionTrace(block, missing, tx);
+
+            expect(handled).to.deep.equal([]);
+            expect(await skipCount('unlisted_action')).to.equal(2);
+        });
+
+        it('does not skip an unlisted action that the contract authorized', async () => {
+            const { receiver, handled } = createTraceStub(abi);
+            let error: Error | undefined;
+
+            try {
+                await receiver.handleActionTrace(
+                    block, makeTrace('logroyfound', new Uint8Array([1]), ['someaccount1', 'atomicmarket']), tx
+                );
+            } catch (e) {
+                error = e as Error;
+            }
+
+            expect(error).to.be.instanceOf(Error);
+            expect(handled).to.deep.equal([]);
+            expect(await skipCount('unlisted_action')).to.equal(0);
+        });
+
+        it('does not skip an action under a fallback ABI', async () => {
+            const { receiver, handled } = createTraceStub(abi, -1);
+            let error: Error | undefined;
+
+            try {
+                await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1])), tx);
+            } catch (e) {
+                error = e as Error;
+            }
+
+            expect(error).to.be.instanceOf(Error);
+            expect(handled).to.deep.equal([]);
+            expect(await skipCount('unlisted_action')).to.equal(0);
+        });
+
+        it('leaves an unlisted action out under the current ABI and counts it under its own reason', async () => {
+            const { receiver, handled } = createTraceStub(abi, -1);
+            receiver.abis.atomicmarket.current = true;
+            sinon.stub(logger, 'warn');
+
+            await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1])), tx);
+            await receiver.handleActionTrace(block, makeTrace('setversion', payload), tx);
+
+            expect(handled.map(act => act.name)).to.deep.equal(['setversion']);
+            expect(await skipCount('unlisted_action')).to.equal(0);
+            expect(await skipCount('unlisted_action_current_abi')).to.equal(1);
+        });
+
+        it('does not skip an action that the contract authorized under the current ABI', async () => {
+            const { receiver, handled } = createTraceStub(abi, -1);
+            receiver.abis.atomicmarket.current = true;
+
+            await expect(receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1]), ['atomicmarket']), tx))
+                .rejects.toThrow();
+
+            expect(handled).to.deep.equal([]);
+            expect(await skipCount('unlisted_action_current_abi')).to.equal(0);
+        });
+
+        for (const [label, later, current] of [['no', null, true], ['a later', new Uint8Array([1]), undefined]] as const) {
+            it(`marks the fallback as the current ABI only when there is no recorded one (${label} recorded ABI)`, async () => {
+                const { receiver } = createTraceStub(abi);
+                receiver.abis = {};
+                receiver.database = {
+                    fetchAbi: async (): Promise<null> => null,
+                    fetchNextAbi: async (): Promise<any> => later && { data: later, block_num: 300 },
+                };
+                receiver.connection = { chain: { deserializeAbi: () => abi, rpc: { get_abi: async (): Promise<any> => ({ abi }) } } };
+                sinon.stub(logger, 'warn');
+
+                const cache = await receiver.fetchContractAbi('atomicmarket', 200);
+
+                expect(cache.block_num).to.equal(-1);
+                expect(cache.current).to.equal(current);
+            });
+        }
+
+        it('accepts the authorization of the contract with any permission', async () => {
+            const logAbi = ABI.from({
+                version: 'eosio::abi/1.1',
+                structs: [{ name: 'logroyfound', base: '', fields: [{ name: 'memo', type: 'string' }] }],
+                actions: [{ name: 'logroyfound', type: 'logroyfound', ricardian_contract: '' }],
+            });
+            const { receiver, handled } = createTraceStub(logAbi);
+            const trace = makeTrace(
+                'logroyfound', Serializer.encode({ abi: logAbi, type: 'logroyfound', object: { memo: 'kept' } }).array
+            );
+            trace.act.authorization = [{ actor: 'atomicmarket', permission: 'other' }];
+
+            await receiver.handleActionTrace(block, trace, tx);
+
+            expect(handled.map(act => act.data)).to.deep.equal([{ memo: 'kept' }]);
+            expect(await skipCount('unauthorized_log')).to.equal(0);
+        });
+
+        it('counts every skipped trace and logs one warning a minute per contract and reason', async () => {
+            const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+            const { receiver } = createTraceStub(abi);
+            const warn = sinon.stub(logger, 'warn');
+
+            for (let i = 0; i < 5; i++) {
+                await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1])), tx);
+                await receiver.handleActionTrace(block, makeTrace('logroyfound', new Uint8Array([1])), tx);
+            }
+
+            expect(await skipCount('unlisted_action')).to.equal(5);
+            expect(await skipCount('unauthorized_log')).to.equal(5);
+            expect(warn.callCount).to.equal(2);
+
+            clock.tick(60_000);
+            await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1])), tx);
+
+            expect(warn.callCount).to.equal(3);
+        });
+
+        it('does not skip a listed action that its ABI does not decode', async () => {
+            const { receiver, handled } = createTraceStub(abi);
+            let error: Error | undefined;
+
+            sinon.stub(logger, 'error');
+
+            try {
+                await receiver.handleActionTrace(block, makeTrace('setversion', new Uint8Array([9, 1])), tx);
+            } catch (e) {
+                error = e as Error;
+            }
+
+            expect(error).to.be.instanceOf(Error);
+            expect(handled).to.deep.equal([]);
+        });
+
+        it('does not skip an action without any ABI', async () => {
+            const { receiver, handled } = createTraceStub(null);
+            let error: Error | undefined;
+
+            try {
+                await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1])), tx);
+            } catch (e) {
+                error = e as Error;
+            }
+
+            expect(error?.message).to.equal('ABI not found');
+            expect(handled).to.deep.equal([]);
+        });
+    });
+
     describe('process - api notification publishing', () => {
         it('sets the block distance before the handlers run and publishes after commit', async () => {
             const order: string[] = [];
 
             const db = {
                 insert: sinon.stub().resolves(),
+                hasWrites: () => true,
                 abort: sinon.stub().resolves(),
                 rollbackReversibleBlocks: sinon.stub().resolves(),
                 clearForkDatabase: sinon.stub().resolves(),

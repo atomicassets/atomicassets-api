@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import { PoolClient } from 'pg';
 
 import { ContractHandler } from '../interfaces';
-import logger from '../../../utils/winston';
+import logger from '../../../utils/logger';
 import Filler from '../../filler';
 import DataProcessor from '../../processor';
 import { ATOMICASSETS_BASE_PRIORITY } from '../atomicassets';
@@ -141,6 +141,7 @@ export default class AtomicPacksHandler extends ContractHandler {
     async register(processor: DataProcessor): Promise<() => any> {
         const destructors: Array<() => any> = [];
 
+        destructors.push(processor.registerContractLogs(this.args.atomicpacksx_account, ['lognewpack', 'lognewroll', 'logresult']));
         destructors.push(packsProcessor(this, processor));
         destructors.push(rollsProcessor(this, processor));
         destructors.push(claimsProcessor(this, processor));

@@ -20,6 +20,8 @@
 const path = require('path');
 
 const CONFIG_DIR = process.env.CONFIG_DIR || path.join(__dirname, 'config');
+// Selects JSON logs and keeps stack traces out of HTTP error responses.
+const NODE_ENV = process.env.NODE_ENV || 'production';
 const NODE_ARGS = '--enable-source-maps';
 
 module.exports = {
@@ -35,6 +37,7 @@ module.exports = {
       max_memory_restart: process.env.FILLER_MAX_MEMORY || '2G',
       env: {
         CONFIG_DIR,
+        NODE_ENV,
       },
     },
     {
@@ -48,6 +51,7 @@ module.exports = {
       max_memory_restart: process.env.SERVER_MAX_MEMORY || '1G',
       env: {
         CONFIG_DIR,
+        NODE_ENV,
       },
     },
   ],

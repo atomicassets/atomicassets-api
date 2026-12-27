@@ -7,7 +7,7 @@ import { ContractDBTransaction } from '../../../database';
 import { EosioActionTrace, EosioTransaction } from '../../../../types/eosio';
 import { ShipBlock } from '../../../../types/ship';
 import { LogMintAssetActionData } from '../../atomicassets/types/actions';
-import logger from '../../../../utils/winston';
+import logger from '../../../../utils/logger';
 
 export const ORIGINAL_MINTS_TABLE = 'atomicassets_original_mints';
 
@@ -53,6 +53,7 @@ export function bridgeProcessor(core: SimpleAssetsHandler, processor: DataProces
         return (): any => destructors.map(fn => fn());
     }
 
+    destructors.push(processor.registerContractLogs(atomicassetsContract, ['logmint']));
     destructors.push(processor.onActionTrace(
         atomicassetsContract, 'logmint',
         async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<LogMintAssetActionData>): Promise<void> => {

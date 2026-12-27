@@ -247,7 +247,10 @@ outside the migration transaction) on `atomicmarket_royalties_config(founders)`,
 `atomicmarket_royalties_attributes(recipients)` to back
 `/v1/royalties/accounts/:account/collections`. The API server keeps serving
 throughout, and on chains without populated v2 royalty rules the builds take
-milliseconds. Pre-build them with the statements in
+milliseconds. The filler runs the file itself at startup and reads no block until
+the builds finish. Each build also waits for older transactions in the same
+database, so a dump or another long transaction extends the wait. Pre-build them
+with the statements in
 `definitions/migrations/2.0.14/atomicmarket-deferred.sql` to remove boot wait
 on populated chains.
 
@@ -256,6 +259,68 @@ handler never runs `atomicmarket-deferred.sql`. Before adding an `atomicmarket`
 reader there, run the three `CREATE INDEX CONCURRENTLY IF NOT EXISTS`
 statements from `definitions/migrations/2.0.14/atomicmarket-deferred.sql` by
 hand.
+
+### 2.0.15 replaces the name and link key indexes
+
+A chain that runs neither the `atomicassets` nor the `atomictools` handler
+needs no action. The version only advances `dbinfo` there.
+
+The version changes the index types on the template and collection names and on
+the AtomicTools link key. The new types keep trigrams or a hash and take less
+space. It builds these indexes and then drops the ones they replace:
+
+| New index | Type | Replaces |
+| --- | --- | --- |
+| `atomicassets_templates_name_gin` | trigram GIN | `atomicassets_templates_name` |
+| `atomicassets_templates_mutable_name_gin` | trigram GIN | `atomicassets_templates_mutable_name` |
+| `atomicassets_collections_name_gin` | trigram GIN | `atomicassets_collections_name` |
+| `atomictools_links_key_data` | hash | `atomictools_links_key_full` |
+
+The statements are in `atomicassets-deferred.sql` and `atomictools-deferred.sql`
+of `definitions/migrations/2.0.15` (`CONCURRENTLY`, outside the migration
+transaction). The API server keeps serving throughout, and the filler's boot
+waits for the builds. On 5 million generated templates with names of 28
+characters on average, 1 GB of `shared_buffers` and 64 MB of
+`maintenance_work_mem`, the two template indexes took 151 seconds on
+Postgres 14 and 107 seconds on Postgres 18. They used 264 MB where the GIST
+indexes used 982 MB. Until the old indexes are dropped, both take disk space.
+
+To remove the boot wait, run the `CREATE INDEX` statements before the upgrade, from
+the file of each handler you run. Then check the indexes of those handlers:
+
+```sql
+SELECT name, i.indisvalid
+FROM unnest(ARRAY[
+  'atomicassets_templates_name_gin',
+  'atomicassets_templates_mutable_name_gin',
+  'atomicassets_collections_name_gin',
+  'atomictools_links_key_data'
+]) AS name
+LEFT JOIN pg_index i ON i.indexrelid = to_regclass(name)
+WHERE i.indisvalid IS NOT TRUE;
+```
+
+No rows means that all of them exist and are valid. A row with no value is an
+index that does not exist. Build it, or ignore the row if the database has no
+tables of that handler. A row with `f` is an invalid index: drop it with `DROP
+INDEX CONCURRENTLY` and build it again. If you start the upgrade with an invalid
+index left from this manual build, the filler drops it and builds it again, and
+the boot waits for that build. An old index is dropped only after its file finds
+every new index valid.
+
+Name searches and link key filters return the same rows. Release 2.8.1 uses the
+new indexes as they are, so going back to it needs no index work.
+
+If the process is killed during the upgrade build, the old indexes stay in use
+and a restart does not repeat the build. Wait until
+`pg_stat_progress_create_index` lists no build for this database. Then run the
+check above, drop each invalid index, and run the whole deferred file by hand as
+"Interrupting an upgrade" describes. Keep `ON_ERROR_STOP=1`: it stops the file
+before the `DROP` statements when a new index is missing or invalid.
+
+A database can hold `atomicassets_*` or `atomictools_*` tables while no reader
+configures the handler. Such a database never runs the deferred file. Before
+you add the handler there, run its deferred file by hand in the same way.
 
 ### From 1.3.x, hours
 
@@ -294,19 +359,40 @@ upgrade killed between versions resumes at the next one and repeats nothing.
 
 Deferred SQL is the exception. `CREATE INDEX CONCURRENTLY` cannot run inside a
 transaction, so those statements run after their own version has committed and
-advanced `dbinfo`. A process killed during one leaves an invalid index behind,
-and because `dbinfo` has moved past that version the runner never returns to it.
-Restarting the filler will not rebuild the index, whatever the deferred files say
-about re-runs being idempotent.
+advanced `dbinfo`. A process killed during one, or a statement that fails, can
+leave an invalid index behind, and the statements after it never run. Because
+`dbinfo` has moved past that version the runner never returns to it. Restarting
+the filler will not build what is missing, whatever the deferred files say about
+re-runs being idempotent.
 
-Recovery is manual. List the invalid indexes:
+Recovery is manual. PostgreSQL can still be running the interrupted build, so
+wait until `pg_stat_progress_create_index` lists no build for this database.
+Then check every index that the `*-deferred.sql` files of that version create. A
+list of invalid indexes alone is not enough, because an index that was never
+created does not appear in it. For `2.0.14`:
 
 ```sql
-SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+SELECT name, i.indisvalid
+FROM unnest(ARRAY[
+  'atomicmarket_royalties_config_founders_gin',
+  'atomicmarket_royalties_templates_recipients_gin',
+  'atomicmarket_royalties_attributes_recipients_gin'
+]) AS name
+LEFT JOIN pg_index i ON i.indexrelid = to_regclass(name)
+WHERE i.indisvalid IS NOT TRUE;
 ```
 
-Then drop each one and re-create it with the statement from that version's
-`*-deferred.sql`. Prefer letting a deferred phase finish.
+No rows means that all of them exist and are valid. A row with `f` is an invalid
+index: drop it with `DROP INDEX CONCURRENTLY`. A row with no value is an index
+that does not exist. Then run the whole deferred file again, outside a
+transaction:
+
+```sh
+psql <your connection options> -X -v ON_ERROR_STOP=1 \
+  -f definitions/migrations/2.0.14/atomicmarket-deferred.sql
+```
+
+Repeat the check afterwards. Prefer letting a deferred phase finish.
 
 ## Coming from `pinknetworkx/eosio-contract-api`
 
@@ -528,6 +614,157 @@ the repair puts the stored strings on the same shape.
 A value the guards refuse keeps exactly the value it had and is counted in
 `rejected`. That covers text, an empty string, and a magnitude above or below
 what the value's own format can hold.
+
+## 2.9.0: stored values and skipped records
+
+2.9.0 stores some chain values in another form and counts the records it leaves
+out. Rows written before the upgrade keep their values.
+
+**Names of 13 characters.** A collection name, a pending collection author
+(`new_author_name`), a SimpleAssets author or category, or an oracle pair name
+of 13 characters is stored and returned in a 12-character form: the first 11
+characters, then one character between U+4E00 and U+4FFF that stands for the
+last two. Filters of type name accept that form. The 13-character form matches
+no row. Names of up to 12 characters do not change.
+
+**Skipped records.** `eos_contract_api_filler_records_skipped_total` counts the
+traces and rows the filler does not process, by `contract` and `reason`:
+
+| Reason | Record |
+| --- | --- |
+| `unlisted_action` | An action that the recorded contract ABI does not list, unless the contract itself authorized it |
+| `unlisted_action_current_abi` | The same for a contract without a recorded ABI, compared with the current ABI of the node |
+| `unauthorized_log` | A contract log action without the authorization of the contract |
+| `undecodable_row` | A row of the oracle `pairs` table that its ABI does not decode |
+
+The log carries at most one warning a minute per contract and reason. If the
+count grows for a contract you index, find the reason in the table, because
+those records are not in the database. A replay with an ABI that lists the
+action stores it.
+
+An ABI is recorded in `contract_abis` once the filler has seen it on chain. A
+contract without a recorded ABI is read with the current ABI of the node, and a
+block before the first recorded ABI is read with that later one. A later
+recorded ABI does not show which actions the contract had at the block, so the
+filler leaves no action out because of it.
+
+Every contract a reader indexes needs a recorded ABI at or below the start block
+of that reader. Put your contract accounts in the list of this query. It shows
+the first recorded block of each:
+
+```sql
+SELECT account, MIN(block_num) FROM contract_abis
+WHERE account IN ('atomicassets', 'atomicmarket') GROUP BY account;
+```
+
+If a contract that existed at the start block has no row, or its first block is
+above the start block, load the ABI history from a Hyperion endpoint of the same
+chain, then start the filler:
+
+```sh
+HYPERION=https://<your Hyperion endpoint> pnpm start:abiscan
+```
+
+The command keeps the rows that are already there. Inside the image, run
+`node ./build/bin/abiscan.js`. If `unlisted_action_current_abi` grew before you
+loaded the history, replay the reader from its start block.
+
+### Symbol pairs in a resync
+
+The filler prices each sale with the symbol pair mapping of its own block. Three
+cases in a resync use another mapping:
+
+- A sale up to and including the block of the first config change of the replay
+  uses the mapping seeded from the chain head, because an empty database holds no
+  earlier one.
+- A purchase that executes after a mapping change inside the same block uses the
+  earlier mapping, because the config row shows only the state at the end of the
+  block.
+- A mapping to an oracle pair that no longer exists on chain cannot be stored.
+  Sales settled through it use the stored mapping. Without one they stay listed
+  with no final price, and the filler logs a warning.
+
+The filler reads a missing oracle pair from the `pairs` table of the oracle
+contract, so a resync needs an oracle contract that has this table. The filler
+logs a failed read with its error and does not try again while it runs. Restart
+the filler to repeat the read.
+
+### Coming from a 2.8.2 prerelease
+
+The upgrade does not repair rows that a prerelease wrote. If a symbol pair
+changed while one ran, compare `atomicmarket_symbol_pairs` with the chain
+config, and check sales from that period that are still listed or have an
+unexpected `final_price`. A resync into an empty database writes these rows
+again, within the limits under "Symbol pairs in a resync".
+
+## Log format: JSON lines
+
+Applies when you move from a release that logs colored text, such as
+`<timestamp> [PID:<pid>] [info] : <message> {...}`, to one that logs JSON. No
+migration or configuration file changes. Check your log parsers, alerts and
+saved searches before the upgrade, because a pattern that no longer matches
+fails silently.
+
+**One JSON object per line.** With `NODE_ENV=production`, stdout prints one
+object per line. `logs/error.log` does so in every environment, and holds errors
+only:
+
+```json
+{"level":"error","time":1767225600000,"pid":1,"hostname":"filler","err":{"type":"Error","message":"connection lost","stack":"Error: connection lost\n    at ..."},"metadata":{"reader":"atomic-1"},"msg":"Error while processing data"}
+```
+
+| Field | Content |
+| --- | --- |
+| `level` | The level as a word: `debug`, `info`, `warn` or `error` |
+| `time` | Epoch milliseconds, not a formatted date |
+| `pid`, `hostname` | The process, in place of `[PID:<pid>]` |
+| `msg` | The message text |
+| `err` | An error passed to the call: type, message, stack and custom fields |
+| `metadata` | The other arguments after the message |
+
+An existing `logs/error.log` is appended to, so it holds old text lines above the
+JSON lines. Rotate it before the upgrade if a tool parses the whole file.
+
+**Escaped text.** Quotes, backslashes and line breaks inside a message are JSON
+escaped. A search for a plain phrase still matches the raw line. A pattern that
+contains a quote or a line break, the bracketed level, or `[PID:` needs a change.
+
+**`LOG_LEVEL` now applies to the production console.** Earlier releases printed
+info, warnings and errors in production whatever the setting. Now `warn` hides
+info lines, `error` also hides warnings, and `silent` prints nothing and writes
+no error file. The filler's progress lines are info lines, so at `warn` a quiet
+log does not mean that the filler has stalled. Set `LOG_LEVEL=info`, or remove
+it, to keep the earlier output. Level names outside the known set mean `info`.
+
+**Fewer lines for contracts you do not index.** ABI and code updates of a
+contract with no active listener are debug lines now, and production never
+prints debug lines. The filler still stores these updates.
+
+**New error lines for failed ABI and code writes.** A database error while the
+filler stores an ABI or code update was logged at info as already in cache. Only
+a real duplicate is treated that way now. Any other database error is logged at
+`error`, and the filler continues as before. An alert that counts errors can
+fire on a fault that was hidden until now.
+
+**The log directory.** Keep `logs/` under the working directory writable by the
+service user, including a `logs/error.log` that a command run as root created.
+An unwritable directory or file, or a full disk, does not stop the process: it
+prints one `Cannot write` warning. Errors always go to stdout, and the file gets
+them again once it is writable.
+
+**`NODE_ENV` decides the stdout format.** The container image sets
+`NODE_ENV=production`. `ecosystem.config.cjs` and the systemd unit in the README
+now set it too. Without it, stdout is pretty text that can span several lines per
+record, which a line-based collector splits. For an existing setup:
+
+- PM2: run `pm2 restart ecosystem.config.cjs --update-env`. A plain restart keeps
+  the old environment.
+- systemd: add `Environment=NODE_ENV=production` to each unit, then run
+  `sudo systemctl daemon-reload` and restart both services.
+
+`NODE_ENV=production` also makes the API server leave stack traces out of the
+HTTP error responses that Express generates, and it turns debug lines off. To see
+debug lines, set `NODE_ENV=development` and `LOG_LEVEL=debug`.
 
 ## Removing release-candidate leftovers
 

@@ -10,21 +10,54 @@ order; the entry is the editorial text of the version's GitHub Release. The 1.7
 maintenance line continues in `CHANGELOG.md` on the `release/1.7` branch. This
 project follows semantic versioning.
 
-## [2.8.2]
+## [2.9.0]
 
-The AtomicMarket filler tracks in-place supported-token contract updates, reconciles removed or updated delphioracle symbol pairs, logs the new contract administration and royalty-recipient actions, and exposes an indexed account royalty-collections endpoint.
+Adds endpoints for template market depth and for the royalty collections of an account, and new filters for template statistics. Logs are now JSON, and the upgrade builds new indexes at startup.
 
 ### Upgrading
 
-- Image `ghcr.io/atomicassets/atomicassets-api:2.8.2`. The `2.8` and `latest` tags move to it.
-- Runs migration `2.0.14`, which builds three deferred `CONCURRENTLY` `jsonb_path_ops` GIN indexes on the AtomicMarket v2 royalty rule tables (`atomicmarket-deferred.sql`). See `UPGRADING.md` under `2.0.14 adds royalty recipient GIN indexes`.
+- Image `ghcr.io/atomicassets/atomicassets-api:2.9.0`. The `2.9` and `latest` tags move to it. There is no stable 2.8.2; its changes are in this version.
+- Runs migration `2.0.14`, which builds three GIN indexes on the AtomicMarket royalty tables. The filler runs `atomicmarket-deferred.sql` itself at startup and reads no block until the builds finish. A long transaction in the same database extends the wait. An operator runs the file by hand to build the indexes before the upgrade, to recover from an interrupted build, or on a database that holds `atomicmarket_*` tables while no reader configures the handler. After an interrupted build, run the check in `UPGRADING.md` under `Interrupting an upgrade`. (#274)
+- Runs migration `2.0.15`, which builds trigram GIN indexes on the template and collection names and a hash index on the AtomicTools link key, and then drops the GIST and btree indexes they replace. Searches return the same rows. The filler reads no block until the builds finish, and the old and the new indexes take disk space together until then. See `UPGRADING.md` under `2.0.15 replaces the name and link key indexes`. (`044720d9`)
+- If a manual build before the upgrade left an invalid index, the filler drops it and builds it again during the upgrade. A restart does not repeat a build that was interrupted during the upgrade itself: follow `Interrupting an upgrade` in `UPGRADING.md`. (`044720d9`)
+- Logs are JSON. With `NODE_ENV=production`, stdout prints one object per line, and `logs/error.log` does so in every environment. Update log parsers, alerts and saved searches that match the former text. See `UPGRADING.md` under `Log format: JSON lines`. (#248)
+- `LOG_LEVEL` applies to the production console. `warn` hides info lines, including the filler's progress lines, and `error` also hides warnings. `silent` prints nothing and also turns off `logs/error.log`. (#248)
+- `ecosystem.config.cjs` sets `NODE_ENV=production` unless you export another value. Run `pm2 restart ecosystem.config.cjs --update-env` to apply it. For systemd, add `Environment=NODE_ENV=production` to each unit. (#248)
+- `/atomicmarket/v1/stats/templates` honors `order` for the `sales` and `volume` sorts. A client that sends `order=asc` now gets the lowest values first, and a value other than `asc` or `desc` gets HTTP 400. (#267)
+- The API gauges `eos_contract_api_pool_clients_count`, `eos_contract_api_idle_pool_clients_count` and `eos_contract_api_waiting_pool_clients_count` report the pool that serves HTTP queries. Review alerts on their values. (#270)
+- With `bill_execution_time`, the execution time of a request counts toward the rate limit even if the client disconnects. (#270)
+- `server.config.json` accepts an optional `large_asset_pages` block. With it, HTTP 503 is a normal answer under load and can trip alerts on the 5xx ratio. Whitelisted clients are not exempt. Without the block nothing changes. (#270)
+- Names of 13 characters have a 12-character stored form in the collection, author, category and oracle pair columns, and the API returns and filters by that form. See `UPGRADING.md` under `2.9.0: stored values and skipped records`. (`c6d00eba`)
+- Alert on the new counter `eos_contract_api_filler_records_skipped_total`. It counts the records the filler leaves out, by `contract` and `reason`. If a contract has no recorded ABI at or below the start block of a reader, load the ABI history before you start the filler on 2.9.0. `UPGRADING.md` has the steps under `2.9.0: stored values and skipped records`. (`c6d00eba`, `c77f40f5`)
+- The upgrade does not change rows that a 2.8.2 prerelease wrote. If a symbol pair changed while one ran, compare `atomicmarket_symbol_pairs` with the chain config, and check sales from that period that are still listed or have an unexpected `final_price`. (`a98bac9f`)
 
 ### Features
 
-- The AtomicMarket filler updates `atomicmarket_tokens.token_contract` reversibly when an on-chain `config` delta changes the contract of an existing supported token symbol, reloads `supported_tokens` from Postgres on fork rollback so a canonical swap applies cleanly, and reconciles `token_contract` on conflict during fresh-database seeding. (#271)
-- The AtomicMarket filler reversibly updates changed `atomicmarket_symbol_pairs` mappings at `TABLE_CONFIG` (+10) and deletes removed pairs on `deldelphi` at `TABLE_CONFIG_CLEANUP` (+50, after `ACTION_UPDATE_SALE`), reloads `supported_symbol_pairs` from Postgres on fork rollback, and reconciles pair mappings on conflict during fresh-database seeding. (#273)
-- The AtomicMarket log processor records `updconftoken`, `refundbal`, `freezetoken`, `deldelphi`, `regroyrecv`, and `delroyrecv` action traces. (#271, #273)
-- Add `GET /atomicmarket/v1/royalties/accounts/:account/collections` (with optional `exclude_author=true` and `page`/`limit` pagination) backed by deferred `jsonb_path_ops` GIN indexes in migration `2.0.14`. (#274)
+- `GET /atomicmarket/v1/stats/templates/{template_id}/depth` returns the bids, the asks and the spread of a template in the settlement token `symbol`, which is required. Amounts are integer strings, and each side holds up to 1000 price levels. A larger book is sampled by rank, and the totals always cover the full book. Sales without a usable exchange rate are left out. A bundle counts once at its full price. On chains where the AtomicMarket contract is at version 2.0.0 or later, the endpoint leaves bundles out. (#265)
+- `/atomicmarket/v1/stats/templates` accepts the filters `min_price`, `max_price`, `min_sales`, `max_sales`, `min_listing_count` and `max_listing_count`, and the sort values `price`, `listing_count` and `name`. The bounds are inclusive, and prices are in decimal units of the settlement symbol. A price filter or sort over a whole large market is a heavy query, so narrow it by collection or schema. (#267)
+- `GET /atomicmarket/v1/royalties/accounts/{account}/collections` lists the collections whose royalty rules name an account. It takes `exclude_author`, `page` and `limit`. (#274)
+- `large_asset_pages` limits how many `/atomicassets/v1/assets` pages of more than 100 assets one API process serves at a time, with the keys `active`, `queued` and `wait_ms`. A request that finds the queue full, or waits longer than `wait_ms`, gets HTTP 503 with `Retry-After: 1`. The time in the queue is not billed. (#270)
+- Identical requests for an asset page that are pending at the same time share one database read, and the server skips the remaining reads after the client disconnects. (#270)
+- Responses expose `Retry-After` to browser clients on other origins. (#270)
+- The AtomicMarket filler follows a changed contract of a supported token, and a fork rollback restores the earlier one. (#271)
+- The AtomicMarket filler records the actions `updconftoken`, `refundbal`, `freezetoken`, `deldelphi`, `regroyrecv` and `delroyrecv`. (#271, #273)
+
+### Bug fixes
+
+- The AtomicMarket filler follows changed and removed symbol pairs, and a fork rollback restores the earlier ones. Each sale is priced with the mapping of its own block. (#273, `a98bac9f`)
+- A symbol pair whose oracle pair is not in `delphioracle_pairs` is completed from the chain, in the startup seed and on a config change. If the chain has no usable pair either, the filler logs a warning and keeps the stored mapping, or leaves out a symbol pair that has none. The filler repeats a failed read only at its next start. The limits of a resync are in `UPGRADING.md` under `Symbol pairs in a resync`. (`079af781`, `5a167298`)
+- A fork rollback restores JSON lists, and catch-up saves the reader position in the transaction that stores the buffered rows. (`c6d00eba`)
+- An unwritable `logs` directory or `logs/error.log`, or a full disk under it, does not stop the process. The process prints one warning, logs errors to stdout, and resumes the file when it is writable again. (#248, `2cef6f6d`)
+
+### Other changes
+
+- The filler counts the records it leaves out by contract and reason. An action that the recorded contract ABI does not list is counted and left out, unless the contract itself authorized it. `UPGRADING.md` lists every reason under `2.9.0: stored values and skipped records`. (`38c0ecc2`, `69602ea5`, `c6d00eba`, `c77f40f5`)
+- The oracle handler stores each pair separately at startup, and logs a warning for a pair it cannot store. A median is stored when it is above zero and its pair is on chain. (`c6d00eba`)
+- Pino replaces Winston as the logger. Error stacks, causes and errors nested in plain objects and arrays are kept in the log. (#248)
+- ABI and code updates of contracts with no active listener are debug lines, which production does not print. A database error while storing such an update is logged at `error`. (#248)
+- `/atomicmarket/v1/prices/sales/days` with one `symbol` does less work per sale. The response stays the same. (#266)
+- The test suite runs on Vitest instead of Mocha, Chai and c8. Unit test files run in parallel, and integration test files run one at a time. (#249)
+- `pnpm test:init-db` drops and recreates the test database, so **everything in that database is lost**. It accepts only a loopback host and a database name that starts with `test_` or `test-`, or ends in `_test` or `-test`, and it reads the `POSTGRES_TEST_*` variables, not `config/connections.config.json`. The Postgres user must be able to create databases. (#249)
 
 ## [2.8.1]
 

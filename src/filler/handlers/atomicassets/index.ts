@@ -2,7 +2,8 @@ import * as fs from 'fs';
 import { Pool, PoolClient } from 'pg';
 
 import { ContractHandler } from '../interfaces';
-import logger from '../../../utils/winston';
+import logger from '../../../utils/logger';
+import { encodeDatabaseJson } from '../../utils';
 import type { ConfigTableRow, TokenConfigsTableRow } from '@atomichub/atomicassets';
 import DataProcessor from '../../processor';
 import ApiNotificationSender from '../../notifier';
@@ -212,7 +213,7 @@ export default class AtomicAssetsHandler extends ContractHandler {
             await client.query(
                 'INSERT INTO atomicassets_config (contract, version, collection_format) VALUES ($1, $2, $3)',
                 [this.args.atomicassets_account, tokenconfigsTable.rows[0].version,
-                    configTable.rows[0].collection_format.map((element: any) => JSON.stringify(element))]
+                    configTable.rows[0].collection_format.map((element: any) => encodeDatabaseJson(element))]
             );
 
             for (const token of configTable.rows[0].supported_tokens) {
@@ -449,6 +450,11 @@ export default class AtomicAssetsHandler extends ContractHandler {
 
     async register(processor: DataProcessor, notifier: ApiNotificationSender): Promise<() => any> {
         const destructors: Array<() => any> = [];
+
+        destructors.push(processor.registerContractLogs(this.args.atomicassets_account, [
+            'logtransfer', 'lognewoffer', 'lognewtempl', 'logmint', 'logsetdata', 'logsetdatatl',
+            'logrampayer', 'logbackasset', 'logburnasset'
+        ]));
 
         // Dedicated pool for long-running maintenance jobs (mints, template counts).
         // The main pool's 30s statement_timeout is too short and SET LOCAL is ineffective

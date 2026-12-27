@@ -1,8 +1,8 @@
-import 'mocha';
-import { expect } from 'chai';
+import { describe, expect, it } from 'vitest';
 import { filterQueryArgs } from './validation';
 import { ApiError } from '../error';
 import { toInt } from '../../utils';
+import { encodeDatabaseName } from '../../filler/utils';
 
 describe('filterQueryArgs', () => {
 
@@ -263,7 +263,7 @@ describe('filterQueryArgs', () => {
     describe('name type', () => {
 
         it('allows valid name values', async () => {
-            for (const value of ['a', '12345.abcdezj']) {
+            for (const value of ['a', '12345.abcdezj', encodeDatabaseName('12345.abcdezj')]) {
                 const {a} = await filterQueryArgs({a: value}, {a: {type: 'name'}});
                 expect(a).to.deep.equal(value);
             }
@@ -277,7 +277,7 @@ describe('filterQueryArgs', () => {
         });
 
         it('throws errors for invalid name values', async () => {
-            for (const value of ['6', '12345.abcdezz', '12345.abcdezja']) {
+            for (const value of ['6', '12345.abcdezz', '12345.abcdezja', '\u4e00', '12345.abcde\u5000']) {
                 try {
                     await filterQueryArgs({a: value}, {a: {type: 'name'}});
                     expect.fail();

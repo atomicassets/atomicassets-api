@@ -1,8 +1,8 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Client } from 'pg';
 import { serialize, ObjectSchema } from '@atomichub/atomicassets';
 import { getTestPostgresConfig } from '../../../utils/test';
+import { encodeDatabaseName } from '../../utils';
 import { reconcileAtomicAssetsContract, ReconcileRpc } from './reconcile';
 
 const CONTRACT = 'atomicassets';
@@ -47,12 +47,12 @@ function createMockRpc(options: {
 describe('reconcileAtomicAssetsContract', () => {
     let client: Client;
 
-    before(async () => {
+    beforeAll(async () => {
         client = new Client(getTestPostgresConfig());
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 
@@ -92,7 +92,7 @@ describe('reconcileAtomicAssetsContract', () => {
             'immutable_data, mutable_data, created_at_block, created_at_time, deleted_at_block, deleted_at_time) ' +
             'VALUES ($1, $2, $3, $4, true, true, 0, 0, $5, $6, 1, 1, $7, $8)',
             [
-                CONTRACT, templateId, COLLECTION, SCHEMA,
+                CONTRACT, templateId, overrides.collection_name ?? COLLECTION, SCHEMA,
                 overrides.immutable_data ?? null,
                 overrides.mutable_data ?? null,
                 overrides.deleted_at_block ?? null,
@@ -139,6 +139,40 @@ describe('reconcileAtomicAssetsContract', () => {
         const result = await client.query('SELECT mutable_data FROM atomicassets_templates WHERE contract = $1 AND template_id = $2', [CONTRACT, 2]);
         const data = typeof result.rows[0].mutable_data === 'string' ? JSON.parse(result.rows[0].mutable_data) : result.rows[0].mutable_data;
         expect(data.name).to.equal('fresh');
+    });
+
+    it('reads the chain by the full name of a collection with 13 characters and finds its stored rows', async () => {
+        const longName = 'reccol1111111';
+        const stored = encodeDatabaseName(longName);
+
+        await client.query(
+            'INSERT INTO atomicassets_collections (contract, collection_name, author, allow_notify, authorized_accounts, notify_accounts, market_fee, created_at_block, created_at_time) ' +
+            'SELECT contract, $1, author, allow_notify, authorized_accounts, notify_accounts, market_fee, created_at_block, created_at_time FROM atomicassets_collections WHERE contract = $2',
+            [stored, CONTRACT]
+        );
+        await client.query('UPDATE atomicassets_schemas SET collection_name = $1 WHERE contract = $2', [stored, CONTRACT]);
+        await insertTemplate(5, { collection_name: stored });
+
+        const rpc = createMockRpc({
+            scopesByTable: { templates2: [longName], templates: [longName], schematypes: [longName] },
+            rowsByScope: {
+                templates2: { [longName]: [{ template_id: 5, schema_name: SCHEMA, mutable_serialized_data: serializeSchemaData({ name: 'seeded', level: 3 }) }] },
+                templates: { [longName]: [{ template_id: 5 }] },
+                schematypes: { [longName]: [{ schema_name: SCHEMA, format_type: [{ name: 'name', mediatype: 'text\0', info: '' }] }] },
+                authorswaps: { [CONTRACT]: [{ collection_name: longName, new_author: 'newauthor111j', acceptance_date: 10 }] },
+            },
+        });
+
+        const counts = await reconcileAtomicAssetsContract(client, rpc, CONTRACT);
+
+        expect(counts).to.deep.include({
+            templates2Seeded: 1, templatesMarkedDeleted: 0, schemaTypesSeeded: 1, authorSwapsSeeded: 1, authorSwapsCleared: 0
+        });
+
+        const swap = await client.query(
+            'SELECT new_author_name, new_author_date FROM atomicassets_collections WHERE contract = $1 AND collection_name = $2', [CONTRACT, stored]
+        );
+        expect(swap.rows).to.deep.equal([{ new_author_name: 'newauthor11\u4e1f', new_author_date: '10000' }]);
     });
 
     it('NULLs mutable_data for a template whose templates2 row is gone on-chain', async () => {

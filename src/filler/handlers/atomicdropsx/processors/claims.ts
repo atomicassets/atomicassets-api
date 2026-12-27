@@ -44,7 +44,7 @@ export function claimsProcessor(core: AtomicDropsHandler, processor: DataProcess
         params: {
             drop_id: string,
             claimer: string,
-            amount: number,
+            amount: string,
             isWhitelist: boolean,
         },
     ): Promise<void> {
@@ -84,7 +84,7 @@ export function claimsProcessor(core: AtomicDropsHandler, processor: DataProcess
             await recordClaim(db, block, tx, trace, {
                 drop_id: trace.act.data.drop_id,
                 claimer: trace.act.data.claimer,
-                amount: Number(trace.act.data.claim_amount ?? 0),
+                amount: preventInt64Overflow(trace.act.data.claim_amount ?? '0'),
                 isWhitelist: false,
             });
         }, AtomicDropsUpdatePriority.ACTION_CLAIM.valueOf(),
@@ -96,7 +96,7 @@ export function claimsProcessor(core: AtomicDropsHandler, processor: DataProcess
             await recordClaim(db, block, tx, trace, {
                 drop_id: trace.act.data.drop_id,
                 claimer: trace.act.data.claimer,
-                amount: Number(trace.act.data.claim_amount ?? 0),
+                amount: preventInt64Overflow(trace.act.data.claim_amount ?? '0'),
                 isWhitelist: true,
             });
         }, AtomicDropsUpdatePriority.ACTION_CLAIM.valueOf(),
@@ -108,7 +108,7 @@ export function claimsProcessor(core: AtomicDropsHandler, processor: DataProcess
             await recordClaim(db, block, tx, trace, {
                 drop_id: trace.act.data.drop_id,
                 claimer: trace.act.data.claimer,
-                amount: Number(trace.act.data.claim_amount ?? 0),
+                amount: preventInt64Overflow(trace.act.data.claim_amount ?? '0'),
                 isWhitelist: true,  // key-auth claims count as whitelist
             });
         }, AtomicDropsUpdatePriority.ACTION_CLAIM.valueOf(),
@@ -120,7 +120,7 @@ export function claimsProcessor(core: AtomicDropsHandler, processor: DataProcess
             await recordClaim(db, block, tx, trace, {
                 drop_id: trace.act.data.drop_id,
                 claimer: trace.act.data.recipient,         // recipient ≡ claimer
-                amount: Number(trace.act.data.amount ?? 0), // `amount` not `claim_amount`
+                amount: preventInt64Overflow(trace.act.data.amount ?? '0'), // `amount` not `claim_amount`
                 // Admin-triggered claims are NOT whitelist claims by design;
                 // they're a payment-mediation path. Set false so the
                 // is_whitelist column reflects user-action semantics.
@@ -144,7 +144,7 @@ export function claimsProcessor(core: AtomicDropsHandler, processor: DataProcess
                 claim_id: trace.act.data.claim_id,
                 drop_id: trace.act.data.drop_id,
                 claimer: trace.act.data.claimer,
-                amount: trace.act.data.amount,
+                amount: preventInt64Overflow(trace.act.data.amount ?? '0'),
                 total_price: trace.act.data.total_price ? preventInt64Overflow(trace.act.data.total_price) : null,
                 price_symbol: null,
                 is_whitelist: false,

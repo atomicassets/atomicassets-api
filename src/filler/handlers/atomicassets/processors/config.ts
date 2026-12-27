@@ -1,6 +1,7 @@
 import AtomicAssetsHandler, { AtomicAssetsUpdatePriority } from '../index';
 import DataProcessor from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
+import { encodeDatabaseJson } from '../../../utils';
 import { EosioContractRow } from '../../../../types/eosio';
 import { ShipBlock } from '../../../../types/ship';
 import type { ConfigTableRow, TokenConfigsTableRow } from '@atomichub/atomicassets';
@@ -40,7 +41,7 @@ export function configProcessor(core: AtomicAssetsHandler, processor: DataProces
 
             if (core.config.collection_format.length !== delta.value.collection_format.length) {
                 await db.update('atomicassets_config', {
-                    collection_format: delta.value.collection_format.map((element: any) => JSON.stringify(element))
+                    collection_format: delta.value.collection_format.map((element: any) => encodeDatabaseJson(element))
                 }, {
                     str: 'contract = $1',
                     values: [contract]

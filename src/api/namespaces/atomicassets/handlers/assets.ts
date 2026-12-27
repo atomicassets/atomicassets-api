@@ -488,7 +488,7 @@ async function addTemplateFilter(query: QueryBuilder, ctx: AtomicAssetsContext, 
     // A template names itself in whichever data column its collection uses, so
     // both filters read the mutable name alongside the immutable one. Each arm
     // stays a plain expression over one column, so each is served by the
-    // trigram GIST index on that column's extracted name. Postgres builds a
+    // trigram GIN index on that column's extracted name. Postgres builds a
     // BitmapOr only when every arm is indexable, so leaving one arm unindexed
     // would cost a sequential scan of the whole templates table.
     if (typeof match === 'string' && match.length > 0) {

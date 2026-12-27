@@ -253,8 +253,12 @@ pm2 save && pm2 startup        # survive reboots
 pm2 logs                       # follow both processes
 ```
 
-Override `CONFIG_DIR`, `FILLER_MAX_MEMORY`, or `SERVER_MAX_MEMORY` by exporting
-them before `pm2 start`.
+Override `CONFIG_DIR`, `NODE_ENV`, `FILLER_MAX_MEMORY`, or `SERVER_MAX_MEMORY` by
+exporting them before `pm2 start`. `NODE_ENV` defaults to `production`, which
+selects JSON logs and keeps stack traces out of HTTP error responses. For a
+process that already runs, restart from the file:
+`pm2 restart ecosystem.config.cjs --update-env`. `pm2 restart all` keeps the
+values from the earlier start.
 
 **systemd.** One unit per process. Build once (`pnpm build`), then create
 `/etc/systemd/system/atomicassets-filler.service`:
@@ -270,6 +274,7 @@ Type=simple
 User=atomicassets
 WorkingDirectory=/opt/atomicassets-api
 Environment=CONFIG_DIR=/opt/atomicassets-api/config
+Environment=NODE_ENV=production
 ExecStart=/usr/bin/node --enable-source-maps build/bin/filler.js
 Restart=always
 RestartSec=5
@@ -306,6 +311,35 @@ See `config/*.example.json` for working starting values. They are examples
 rather than a complete reference: `IReaderConfig` and its siblings in
 `src/types/config.ts` carry keys the example files leave out, among them
 `ship_max_blocks_queue`, `delete_data` and `list_polls`.
+
+### Large asset pages
+
+`server.config.json` accepts an optional `large_asset_pages` block that limits
+how many `/atomicassets/v1/assets` pages of more than 100 assets one API process
+serves at a time. It does not limit `/atomicmarket/v1/assets`. Without the block
+there is no limit and no request waits. All three keys are required, and an
+invalid value stops the server at startup:
+
+```json
+"large_asset_pages": {
+  "active": 2,
+  "queued": 8,
+  "wait_ms": 5000
+}
+```
+
+- `active`: pages served at the same time, at least 1.
+- `queued`: requests that may wait for a slot. With 0, a request over
+  `active` gets HTTP 503 immediately.
+- `wait_ms`: the longest wait for a slot, from 1 to 2147483647 milliseconds. It
+  also limits how long a client that reads slowly holds a slot after the server
+  has produced the response. The download continues without the slot, so memory
+  use can exceed `active` pages while such clients read.
+
+A request that finds the queue full, or waits longer than `wait_ms`, gets HTTP
+503 with `Retry-After: 1`. Clients in `ip_whitelist` and `peer_whitelist` are
+not exempt. Cached responses, counts and pages of 100 assets or fewer never
+wait. With `bill_execution_time`, the time in the queue is not billed.
 
 ### Asset counts
 
@@ -619,22 +653,113 @@ jumps against another node settles it. When the rate holds, measure disk service
 time on the node's state-history volume and check whether the same process also
 carries p2p sync and API traffic.
 
+## Logging
+
+Pino writes newline-delimited JSON to stdout when `NODE_ENV=production`.
+Other environments use readable `pino-pretty` output, which can span several
+lines per record, with colors only on a TTY.
+
+| Setup | stdout format |
+| --- | --- |
+| Container image, `docker-compose.yml` | JSON; the image sets `NODE_ENV=production` |
+| `ecosystem.config.cjs` (PM2) | JSON, unless you export another `NODE_ENV` |
+| systemd unit from this README | JSON, from its `Environment=NODE_ENV=production` line |
+| `pnpm start:*`, `pnpm dev:*`, `pnpm db:*`, or `node build/bin/*.js` from a shell | Pretty text, unless you export `NODE_ENV=production` |
+
+JSON records include `level` as a word (`debug`, `info`, `warn`, `error`),
+`time` in epoch milliseconds, `pid`, `hostname`, and `msg`.
+Additional call arguments live under `metadata` (an array for multiple
+arguments); Error arguments also populate `err` with message, stack, cause,
+and custom fields. Errors inside SQL/event metadata retain their details too.
+
+`LOG_LEVEL` defaults to `info`. Development accepts `debug` for per-action/row
+details. Production never prints debug lines, even with `LOG_LEVEL=debug`. The
+production console obeys the stricter settings: `warn` hides info lines,
+including the filler's progress lines, and `error` also hides warnings.
+`silent` disables stdout and the error file. Legacy `silly` enables debug in
+development; `verbose` and `http` retain info/warn/error output without enabling
+debug. Invalid level names fall back to `info`.
+
+Errors also append as JSON to `./logs/error.log` in every environment. The
+directory is created if needed. Writes to the error file are synchronous, so a
+command line tool that exits right after an error still has it in the file.
+
+The error file is best effort. When it cannot be created, opened or written,
+for example because another user owns it or the disk is full, the process keeps
+running, prints one `Cannot write` warning per process to stdout, and logs
+errors to stdout only. Each later error tries the file again, so it resumes
+without a restart. Errors logged in between are not added to the file.
+
+[Log format: JSON lines](UPGRADING.md#log-format-json-lines) in `UPGRADING.md`
+describes the fields of a record.
+
+ABI and code updates are info lines for a contract that an active handler listens
+to, and debug lines for every other contract. During catch-up, a listener that
+runs only at the chain head is not active. The filler stores the updates in both
+cases.
+
+For a serialization/dispatch microbenchmark, run:
+
+```sh
+node --require @swc-node/register scripts/benchmark-logger.cjs
+```
+
+It uses counting sinks, excluding disk/terminal I/O, pretty printing, SHIP and
+database work. Its results do not measure indexing throughput.
+
 ## Development
 
 ```sh
 pnpm build         # compile TypeScript to ./build
 pnpm check-types   # type-only check (no emit)
-pnpm test          # run the unit test suite (mocha)
+pnpm test          # run the unit test suite (Vitest)
 pnpm lint          # ESLint
 pnpm dev:server    # rebuild + run server with --trace-warnings
 pnpm dev:filler    # rebuild + run filler with --trace-warnings
 ```
 
-Integration tests require a running Postgres and the connection config:
+Integration tests use only a dedicated local test database (Postgres 14+), plus
+a local Redis/Valkey instance. They never read operator connection configs.
+The Postgres user must be able to create databases. Set the connection, then run
+either command, in any order and as often as you like:
 
 ```sh
-pnpm test:e2e:ci
+export POSTGRES_TEST_HOST=127.0.0.1
+export POSTGRES_TEST_PORT=5432
+export POSTGRES_TEST_USER=root
+export POSTGRES_TEST_PASSWORD=testpassword
+export POSTGRES_TEST_DATABASE=test_atomicassets
+export REDIS_TEST_HOST=127.0.0.1
+export REDIS_TEST_PORT=6379
+export PGSSLMODE=disable
+pnpm test:integration:ci # initialize schema, then run integration tests
+pnpm test:e2e:ci         # initialize schema, then run unit + integration tests
 ```
+
+Initialization (`pnpm test:init-db`, the first step of each command above) drops
+and recreates the selected database, then applies all migrations. **Everything in
+that database is lost.** The host must be a loopback address and the database name
+must start with `test_` / `test-` or end in `_test` / `-test`. Remote hosts and
+operator config fallbacks are refused. A forwarded port also counts as loopback,
+so do not point these variables at a tunnel. Initialization fails while another
+session is connected to the database.
+
+`pnpm test:integration` runs against an already initialized test database and
+fails when prerequisites are missing. `pnpm test:watch` (also `dev:test:watch`)
+watches unit tests. `pnpm test:coverage` produces unit coverage in `coverage/`
+(text, HTML, LCOV and JSON); `pnpm test:coverage:ci` initializes the database
+and covers both projects. `pnpm test:e2e` runs the unit and integration suites
+together. No suite uses a live chain.
+
+Vitest gives each test file its own process. Unit files run in parallel, so they
+must not share files, ports or other outside state. Integration files share one
+database and run one at a time. Keep transaction tests sequential: `txit` shares
+one PostgreSQL client and always rolls back after each test, including
+initialization or assertion failures. A fake Sinon clock must leave `nextTick`
+real, or the test worker can hang; lint checks options that are written in the
+call. Spies and stubs use Sinon. The production build is CommonJS, compiled with
+SWC, and `test:init-db` runs through `@swc-node/register`.
+
 
 ## Releases
 

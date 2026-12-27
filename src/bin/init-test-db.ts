@@ -1,46 +1,18 @@
 import { initBaseTables } from '../filler/upgrade-db';
 import PostgresConnection from '../connections/postgres';
-import logger from '../utils/winston';
-import { IConnectionsConfig } from '../types/config';
+import logger from '../utils/logger';
+import { getTestPostgresConfig, recreateTestDatabase } from '../utils/test-config';
 import * as fs from 'fs';
 import { handlers } from '../filler/handlers/loader';
 import { compareVersionString } from '../utils';
 
-function getPostgresConfig(): { host: string; port: number; user: string; password: string; database: string } {
-    // CI mode: use POSTGRES_TEST_* env vars
-    if (process.env.POSTGRES_TEST_HOST) {
-        return {
-            host: process.env.POSTGRES_TEST_HOST,
-            port: parseInt(process.env.POSTGRES_TEST_PORT || '5432', 10),
-            user: process.env.POSTGRES_TEST_USER || 'root',
-            password: process.env.POSTGRES_TEST_PASSWORD || 'testpassword',
-            database: process.env.POSTGRES_TEST_DATABASE || 'test_db',
-        };
-    }
-
-    // Local dev mode: use connections.config.json
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const connectionConfig: IConnectionsConfig = require('../../config/connections.config.json');
-    return connectionConfig.postgres;
-}
-
 async function main(): Promise<void> {
-    const pg = getPostgresConfig();
+    const pg = getTestPostgresConfig();
 
-    // In CI, POSTGRES_TEST_DATABASE is already the test database name.
-    // In local dev, we append '-test' to the configured database name.
-    const isCI = !!process.env.POSTGRES_TEST_HOST;
-    const db = isCI ? pg.database : `${pg.database}-test`;
+    logger.info(`Recreating test database ${pg.database}`);
+    await recreateTestDatabase();
 
-    if (!isCI) {
-        const tmpConnection = new PostgresConnection(pg.host, pg.port, pg.user, pg.password, pg.database);
-        logger.info(`Dropping test db with name ${db}`);
-        await tmpConnection.query(`DROP DATABASE IF EXISTS "${db}"`);
-        logger.info(`Creating test db with name ${db}`);
-        await tmpConnection.query(`CREATE DATABASE "${db}"`);
-    }
-
-    const connection = new PostgresConnection(pg.host, pg.port, pg.user, pg.password, db);
+    const connection = new PostgresConnection(pg.host, pg.port, pg.user, pg.password, pg.database);
 
     // Initialize base tables
     await initBaseTables(connection);
@@ -50,7 +22,7 @@ async function main(): Promise<void> {
     // atomicpacksx + atomicdropsx ship in 1.5.0; their *.integration.test.ts
     // files would fail in CI without the schema. Keep this list aligned with
     // any new handler that introduces *.integration.test.ts coverage.
-    const testHandlers = ['atomicassets', 'delphioracle', 'atomicmarket', 'atomicpacksx', 'atomicdropsx', 'simpleassets'];
+    const testHandlers = ['atomicassets', 'delphioracle', 'atomicmarket', 'atomictools', 'atomicpacksx', 'atomicdropsx', 'simpleassets'];
 
     const setupClient = await connection.begin();
     for (const handlerName of testHandlers) {

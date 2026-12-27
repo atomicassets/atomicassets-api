@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { beforeAll, describe, expect, it } from 'vitest';
 import sinon from 'sinon';
 import {ApiError} from '../error';
 import {ActionHandler} from '../actionhandler';
@@ -77,7 +76,7 @@ async function settle(promise: Promise<unknown>): Promise<{error?: ApiError}> {
 }
 
 describe('list filters bound to integer columns', () => {
-    before(() => {
+    beforeAll(() => {
         initListValidator({query: async () => ({rows: [], rowCount: 0})} as any);
     });
 
@@ -133,7 +132,7 @@ describe('list filters bound to integer columns', () => {
         describe(name, () => {
             // Fills the process caches of the action, such as the contract
             // config that auctions read, so the counts below see one request.
-            before(async () => {
+            beforeAll(async () => {
                 const {ctx} = setup(lookup);
                 await settle(handler({...params}, ctx));
             });
@@ -178,7 +177,7 @@ function sent(db: StubDb): {sql: string, bound: string} {
 }
 
 describe('id filters with null or out-of-range values', () => {
-    before(() => {
+    beforeAll(() => {
         initListValidator({query: async () => ({rows: [], rowCount: 0})} as any);
     });
 
@@ -330,7 +329,7 @@ describe('id filters with null or out-of-range values', () => {
 
     for (const c of blacklists) {
         describe(`${c.name} ${c.param} (blacklist)`, () => {
-            before(async () => {
+            beforeAll(async () => {
                 const {ctx} = setup();
                 await settle(c.handler({}, ctx));
             });

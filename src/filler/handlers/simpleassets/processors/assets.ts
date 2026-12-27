@@ -15,7 +15,7 @@ import {
 } from '../types/actions';
 import { parseJsonObject } from '../../../../utils/binary';
 import { encodeDatabaseJson } from '../../../utils';
-import logger from '../../../../utils/winston';
+import logger from '../../../../utils/logger';
 
 type PendingCreate = {
     assetId: string,
@@ -29,14 +29,29 @@ type PendingCreate = {
     blockTime: number,
 };
 
+// Longest group that is stored.
+const MAX_GROUP_BYTES = 2000;
+
+function groupValue(value: any): string {
+    try {
+        return String(value ?? '');
+    } catch {
+        // Without a string form, the value counts under its JSON form.
+        return JSON.stringify(value);
+    }
+}
+
 /**
  * The card group an asset's ordinal counts in: a JSON array of the create's
  * category, then each configured mutable data field as a string, a missing
  * field as the empty string. A JSON array keeps values that contain the
- * separator apart. Readers match stored groups on this exact form.
+ * separator apart. Readers match stored groups on this exact form. A group
+ * above MAX_GROUP_BYTES is null, which leaves the asset without an ordinal.
  */
-export function cardGroupKey(category: string, mutableData: Record<string, any>, fields: string[]): string {
-    return JSON.stringify([category, ...fields.map(field => String((mutableData ?? {})[field] ?? ''))]);
+export function cardGroupKey(category: string, mutableData: Record<string, any>, fields: string[]): string | null {
+    const key = JSON.stringify([category, ...fields.map(field => groupValue((mutableData ?? {})[field]))]);
+
+    return Buffer.byteLength(key) > MAX_GROUP_BYTES ? null : key;
 }
 
 function compareCreates(a: PendingCreate, b: PendingCreate): number {

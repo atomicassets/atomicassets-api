@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import { Client } from 'pg';
 import {
@@ -16,7 +15,7 @@ import SimpleAssetsHandler from '../index';
 import DataProcessor, { ProcessingState } from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
 import { EosioActionTrace } from '../../../../types/eosio';
-import logger from '../../../../utils/winston';
+import logger from '../../../../utils/logger';
 
 const CONTRACT = 'simpleassets';
 const AA_CONTRACT = 'atomicassets';
@@ -76,13 +75,13 @@ describe('simpleassets bridgeProcessor', () => {
     let db: ContractDBTransaction;
     let destructors: Array<() => any> = [];
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 

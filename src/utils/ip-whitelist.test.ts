@@ -1,9 +1,8 @@
-import 'mocha';
-import {expect} from 'chai';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 
 import {compileAddressList, compileRequestWhitelist, warnIfWhitelistTrustsForwardedHeader} from './ip-whitelist';
-import logger from './winston';
+import logger from './logger';
 
 describe('compileAddressList', () => {
     it('matches an exact address and nothing else', () => {

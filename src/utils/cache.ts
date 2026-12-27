@@ -3,7 +3,7 @@ import * as crypto from 'crypto';
 
 import type { RedisClientInstance } from '../connections/redis';
 
-import logger from './winston';
+import logger from './logger';
 import { mergeRequestData } from '../api/namespaces/utils';
 
 
@@ -69,6 +69,9 @@ export function expressRedisCache(
                 }
 
                 if (expire < Date.now()) {
+                    if (req.method === 'GET' && !options.urlHandler && !options.ignoreQueryString) {
+                        res.locals.cacheMissKey = key;
+                    }
                     const sendFn = res.send.bind(res);
                     const maxValueBytes = options.maxValueBytes ?? defaultMaxValueBytes;
 

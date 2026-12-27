@@ -1,6 +1,5 @@
-import 'mocha';
-import { expect } from 'chai';
-import { deserializeUInt, serializeUInt } from './binary';
+import { describe, expect, it } from 'vitest';
+import { deserializeUInt, parseJsonObject, serializeUInt } from './binary';
 import { deserializeEosioName, serializeEosioName } from './eosio';
 
 describe('binary utility', () => {
@@ -21,5 +20,22 @@ describe('binary utility', () => {
 
         expect(serializeEosioName('pinknetworkx').toString()).to.equal('-3395250964074485845');
         expect(deserializeEosioName('-3395250964074485845').toString()).to.equal('pinknetworkx');
+    });
+
+    it('parses json text into an object', () => {
+        expect(parseJsonObject('{"a":[1]}')).to.deep.equal({ a: [1] });
+
+        for (const text of ['null', '1', '"text"', 'no json', '']) {
+            expect(parseJsonObject(text), text).to.deep.equal({});
+        }
+    });
+
+    it('gives an empty object for very deep json', () => {
+        const nested = (depth: number): string => '{"a":' + '['.repeat(depth - 1) + ']'.repeat(depth - 1) + '}';
+        const brackets = { a: '[{"'.repeat(5000) };
+
+        expect(parseJsonObject(nested(1000))).to.have.property('a');
+        expect(parseJsonObject(nested(20000))).to.deep.equal({});
+        expect(parseJsonObject(JSON.stringify(brackets))).to.deep.equal(brackets);
     });
 });

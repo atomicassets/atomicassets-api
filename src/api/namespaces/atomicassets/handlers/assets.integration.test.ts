@@ -1,6 +1,5 @@
-import 'mocha';
+import { afterAll, describe, expect } from 'vitest';
 import * as fs from 'fs';
-import { expect } from 'chai';
 import { RequestValues } from '../../utils';
 import { initAtomicAssetsTest } from '../test';
 import { getTestContext } from '../../../../utils/test';
@@ -177,7 +176,7 @@ describe('AtomicAssets Assets API', () => {
                 .to.deep.equal([asset_id]);
         });
 
-        context('with null in a template filter', () => {
+        describe('with null in a template filter', () => {
             async function createAssets(): Promise<{withTemplate: string, otherTemplate: string, noTemplate: string, templateId: string}> {
                 const {template_id: templateId} = await client.createTemplate();
                 const {asset_id: withTemplate} = await client.createAsset({template_id: templateId});
@@ -1217,7 +1216,7 @@ describe('AtomicAssets Assets API', () => {
         });
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 });

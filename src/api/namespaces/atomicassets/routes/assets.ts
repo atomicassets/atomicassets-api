@@ -29,6 +29,10 @@ import { ApiError } from '../../../error';
 import { filterQueryArgs } from '../../validation';
 
 export class AssetApi {
+    private readonly pending = new Map<string, {
+        rows: Promise<any[]>, followers: number, reply: {body?: Buffer}
+    }>();
+
     constructor(
         readonly core: AtomicAssetsNamespace,
         readonly server: HTTPServer,
@@ -40,19 +44,56 @@ export class AssetApi {
 
     getAssetsAction = async (params: RequestValues, ctx: AtomicAssetsContext): Promise<any> => {
         const assetIDs = await getRawAssetsAction(params, ctx);
-        if (!Array.isArray(assetIDs)) {
+        if (!Array.isArray(assetIDs) || ctx.isDisconnected?.()) {
             return assetIDs;
         }
 
-        return await fillAssets(
+        const queue = this.server.largeAssetPages;
+        if (queue && assetIDs.length > 100 && ctx.acquireResponse) {
+            await ctx.acquireResponse(queue);
+            if (ctx.isDisconnected?.()) return;
+        }
+
+        const hydrate = () => fillAssets(
             this.server, this.core.args.atomicassets_account,
             assetIDs,
             this.assetFormatter, this.assetView, this.fillerHook
         );
+
+        if (!ctx.cacheMissKey || this.fillerHook || !assetIDs.length) return hydrate();
+
+        // Ownership can change between two ID reads for the same URL.
+        const key = ctx.cacheMissKey + ':' + assetIDs.join(',');
+        const pending = this.pending.get(key);
+        if (pending) {
+            if (pending.followers >= 8) return hydrate();
+            pending.followers++;
+            ctx.sharedReply = pending.reply;
+            return pending.rows;
+        }
+        if (this.pending.size >= 64) return hydrate();
+
+        const rows = hydrate();
+        const page = {rows, followers: 0, reply: {}};
+        this.pending.set(key, page);
+        try {
+            const result = await rows;
+            if (page.followers) ctx.sharedReply = page.reply;
+            return result;
+        } finally {
+            this.pending.delete(key);
+        }
     };
 
     multipleAssetEndpoints(router: express.Router): any {
         const {caching, returnAsJSON} = this.server.web;
+        const responses = getOpenAPI3Responses([200, 500], {type: 'array', items: {'$ref': '#/components/schemas/' + this.schema}});
+        responses['503'] = {
+            ...responses['500'],
+            description: 'Only on servers that limit concurrent large pages (large_asset_pages): a page of more than 100 assets ' +
+                'found the queue full or waited too long. Retry after the given delay or request 100 assets or fewer.',
+            headers: {'Retry-After': {description: 'Seconds before retrying.', schema: {type: 'integer', example: 1}}}
+        };
 
         router.all('/v1/assets', caching(), returnAsJSON(this.getAssetsAction, this.core));
         router.all('/v1/assets/_count', caching(), returnAsJSON(getAssetsCountAction, this.core));
@@ -90,7 +131,7 @@ export class AssetApi {
                                 }
                             }
                         ],
-                        responses: getOpenAPI3Responses([200, 500], {type: 'array', items: {'$ref': '#/components/schemas/' + this.schema}})
+                        responses
                     }
                 }
             }

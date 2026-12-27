@@ -15,7 +15,7 @@ import {Pool, QueryResult} from 'pg';
 
 import ConnectionManager from '../connections/manager';
 import {IServerConfig} from '../types/config';
-import logger from '../utils/winston';
+import logger from '../utils/logger';
 import {expressRedisCache, ExpressRedisCacheHandler} from '../utils/cache';
 import {compileRequestWhitelist, warnIfWhitelistTrustsForwardedHeader} from '../utils/ip-whitelist';
 import {eosioTimestampToDate} from '../utils/eosio';
@@ -23,6 +23,7 @@ import swagger from 'swagger-ui-express';
 import {getOpenApiDescription, LogSchema} from './docs';
 import {resolveTrustProxy, respondApiError} from './utils';
 import {ActionHandler, ActionHandlerContext} from './actionhandler';
+import {createLargePageQueue, QueueFullError, ResponseQueue} from './response-queue';
 import {ApiNamespace} from './namespaces/interfaces';
 import {mergeRequestData} from './namespaces/utils';
 import {Send} from 'express-serve-static-core';
@@ -55,17 +56,21 @@ export class HTTPServer implements DB {
     // metrics for legacy scrape configs.
     readonly metricsCollector: MetricsCollectorHandler;
 
+    // Set only when the config limits large asset pages.
+    readonly largeAssetPages?: ResponseQueue;
+
     constructor(
         readonly config: IServerConfig,
         readonly connection: ConnectionManager,
         readonly httpMetrics?: HttpMetrics,
     ) {
+        this.largeAssetPages = createLargePageQueue(config.large_asset_pages);
         this.database = connection.database.createPool({
             query_timeout: config.max_query_time_ms || 10000,
             max: config.max_db_connections || 50,
             idleTimeoutMillis: 1000 * 60 * 4,
         });
-        this.metricsCollector = new MetricsCollectorHandler(connection, 'api', os.hostname(), {});
+        this.metricsCollector = new MetricsCollectorHandler(connection, 'api', os.hostname(), {queryPool: this.database});
         this.web = new WebServer(this);
 
         this.httpServer = http.createServer(this.web.express);
@@ -201,22 +206,27 @@ class WebServer {
                     // whitelisted peer still bills whatever bucket keyGenerator
                     // derives from req.ip, which is another client's bucket once
                     // trust_proxy reads req.ip from a forwarded header.
-                    const skipBilling = isWhitelisted(req);
+                    const billingKey = isWhitelisted(req) ? undefined : keyGenerator(req);
 
                     const sendFn: Send = res.send.bind(res);
 
-                    res.send = (data): express.Response => {
-                        if (!skipBilling) {
-                            (async (): Promise<void> => {
-                                const limitExceeded = Math.ceil((Date.now() - requestTime) / 1000) - 1;
-                                const key = keyGenerator(req);
-
-                                for (let i = 0; i < limitExceeded; i++) {
-                                    await store.increment(key);
-                                }
-                            })();
+                    // A disconnect skips res.send but still consumes database time.
+                    let billed = false;
+                    const charge = async (): Promise<void> => {
+                        if (billed || billingKey === undefined) return;
+                        billed = true;
+                        // Time in the queue for a large page is not execution time.
+                        const executionTime = Date.now() - requestTime - (res.locals.queueWaitMs ?? 0);
+                        const extra = Math.ceil(executionTime / 1000) - 1;
+                        for (let i = 0; i < extra; i++) {
+                            await store.increment(billingKey);
                         }
-
+                    };
+                    res.locals.billExecutionTime = () => {
+                        charge().catch(error => logger.warn('Execution time billing failed', error));
+                    };
+                    res.send = (data): express.Response => {
+                        res.locals.billExecutionTime();
                         return sendFn(data) as unknown as express.Response;
                     };
 
@@ -243,21 +253,45 @@ class WebServer {
         const server = this.server;
 
         return async (req: express.Request, res: express.Response): Promise<void> => {
+            let settle: (() => void) | undefined;
             try {
+                if (res.destroyed) return;
                 const params = mergeRequestData(req);
                 const pathParams = req.params || {};
 
                 const ctx: ActionHandlerContext<any> = {
                     pathParams,
                     db: server,
-                    coreArgs: core.args
+                    coreArgs: core.args,
+                    isDisconnected: () => res.destroyed,
+                    acquireResponse: async queue => {
+                        const queuedAt = Date.now();
+                        try {
+                            settle = await queue.acquire(res);
+                        } finally {
+                            res.locals.queueWaitMs = Date.now() - queuedAt;
+                        }
+                    },
+                    cacheMissKey: res.locals?.cacheMissKey
                 };
 
                 const result = await handler(params, ctx);
 
+                if (res.destroyed) return;
+                if (ctx.sharedReply) {
+                    // Compression can retain an entire buffer for each slow client.
+                    ctx.sharedReply.body ??= Buffer.from(JSON.stringify({success: true, data: result, query_time: Date.now()}));
+                    res.set('Content-Type', 'application/json; charset=utf-8').send(ctx.sharedReply.body);
+                    return;
+                }
                 res.json({success: true, data: result, query_time: Date.now()});
             } catch (error) {
+                if (res.destroyed) return;
+                if (error instanceof QueueFullError) res.set('Retry-After', '1');
                 respondApiError(res, error);
+            } finally {
+                settle?.();
+                if (res.destroyed) res.locals?.billExecutionTime?.();
             }
         };
     };
@@ -265,9 +299,11 @@ class WebServer {
     private middleware(): void {
         this.express.use(express.json({limit: '10MB'}));
         this.express.use(express.urlencoded({extended: false, limit: '10MB'}));
-        const publicCors = cors({origin: true, allowedHeaders: '*'});
+        // Browsers hide Retry-After from cross-origin scripts unless it is exposed.
+        const exposedHeaders = ['Retry-After'];
+        const publicCors = cors({origin: true, allowedHeaders: '*', exposedHeaders});
         const restrictedCors = this.server.config.cors?.length
-            ? cors({origin: this.server.config.cors.map(d => new RegExp(d, 'i')), allowedHeaders: '*'})
+            ? cors({origin: this.server.config.cors.map(d => new RegExp(d, 'i')), allowedHeaders: '*', exposedHeaders})
             : publicCors;
 
         this.express.use((req, res, next) => {

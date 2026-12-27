@@ -68,6 +68,7 @@ export function getOpenAPI3Responses(codes: number[], data: any): {[key: string]
         }
     };
 
+    responses['400'] = {...responses['401'], description: 'Bad Request'};
     const result: {[key: string]: any} = {};
 
     for (const code of codes) {
