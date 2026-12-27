@@ -53,6 +53,7 @@ export function bridgeProcessor(core: SimpleAssetsHandler, processor: DataProces
         return (): any => destructors.map(fn => fn());
     }
 
+    destructors.push(processor.registerContractLogs(atomicassetsContract, ['logmint']));
     destructors.push(processor.onActionTrace(
         atomicassetsContract, 'logmint',
         async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<LogMintAssetActionData>): Promise<void> => {

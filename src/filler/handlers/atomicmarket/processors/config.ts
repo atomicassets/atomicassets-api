@@ -1,5 +1,6 @@
 import DataProcessor from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
+import { encodeDatabaseName } from '../../../utils';
 import { EosioContractRow } from '../../../../types/eosio';
 import { ShipBlock } from '../../../../types/ship';
 import { ConfigTableRow } from '../types/tables';
@@ -10,7 +11,7 @@ import { fetchOraclePair } from '../../delphioracle/pairs';
 
 /**
  * Makes sure that delphioracle_pairs has the oracle pair a symbol pair is about
- * to reference, and returns false when neither the table nor the chain has it.
+ * to reference, and returns false when neither the table nor the chain has a usable one.
  *
  * The oracle handler follows its tables only at head, so a pair created during
  * catch-up is missing until the next start. A pair the oracle has deleted since
@@ -21,7 +22,7 @@ async function ensureOraclePair(
 ): Promise<boolean> {
     const query = await db.query(
         'SELECT 1 FROM delphioracle_pairs WHERE contract = $1 AND delphi_pair_name = $2',
-        [delphiContract, delphiPairName]
+        [delphiContract, encodeDatabaseName(delphiPairName)]
     );
 
     if (query.rowCount > 0) {
@@ -136,12 +137,13 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 const settlementSymbol = pair.settlement_symbol.split(',')[1];
                 const key = listingSymbol + ':' + settlementSymbol;
                 nextPairKeys.add(key);
+                const pairName = encodeDatabaseName(pair.delphi_pair_name);
                 const storedPair = storedPairs.get(key);
 
                 if (
                     storedPair &&
                     storedPair.delphi_contract === delta.value.delphioracle_account &&
-                    storedPair.delphi_pair_name === pair.delphi_pair_name &&
+                    storedPair.delphi_pair_name === pairName &&
                     Boolean(storedPair.invert_delphi_pair) === Boolean(pair.invert_delphi_pair)
                 ) {
                     continue;
@@ -150,7 +152,7 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 if (!await ensureOraclePair(core, db, block, delta.value.delphioracle_account, pair.delphi_pair_name)) {
                     logger.warn(
                         'AtomicMarket: symbol pair ' + key + ' uses the delphi pair ' + pair.delphi_pair_name + ' of ' +
-                        delta.value.delphioracle_account + ', which does not exist on chain. ' +
+                        delta.value.delphioracle_account + ', which the chain does not have in a usable form. ' +
                         (storedPair ? 'Keeping the stored mapping to ' + storedPair.delphi_pair_name : 'Skipping the symbol pair') +
                         ' at block #' + block.block_num
                     );
@@ -164,7 +166,7 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                         listing_symbol: listingSymbol,
                         settlement_symbol: settlementSymbol,
                         delphi_contract: delta.value.delphioracle_account,
-                        delphi_pair_name: pair.delphi_pair_name,
+                        delphi_pair_name: pairName,
                         invert_delphi_pair: pair.invert_delphi_pair
                     }, ['market_contract', 'listing_symbol', 'settlement_symbol'], true, true, 'nothing');
                 } else {
@@ -172,7 +174,7 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
 
                     await db.update('atomicmarket_symbol_pairs', {
                         delphi_contract: delta.value.delphioracle_account,
-                        delphi_pair_name: pair.delphi_pair_name,
+                        delphi_pair_name: pairName,
                         invert_delphi_pair: pair.invert_delphi_pair
                     }, {
                         str: 'market_contract = $1 AND listing_symbol = $2 AND settlement_symbol = $3',

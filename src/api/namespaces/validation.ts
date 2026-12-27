@@ -147,7 +147,9 @@ async function validateBool(values: string[]): Promise<boolean[]> {
 }
 addValidationType('bool', validateBool);
 
-const nameRE = /^[.1-5a-z]{1,12}[.1-5a-j]?$/;
+// The second form is the stored form of a 13-character name (encodeDatabaseName),
+// so a name the API returned is accepted as input.
+const nameRE = /^(?:[.1-5a-z]{1,12}[.1-5a-j]?|[.1-5a-z]{11}[\u4e00-\u4fff])$/;
 export async function validateName(values: string[]): Promise<string[]> {
     return values.map(value => {
 

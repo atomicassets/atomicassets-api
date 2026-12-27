@@ -1,4 +1,6 @@
+import logger from '../../../utils/logger';
 import { retryTransient, RetryOptions } from '../../../utils/retry';
+import { encodeDatabaseName } from '../../utils';
 
 export type PairsTableRow = {
     active: boolean,
@@ -18,6 +20,22 @@ export type PairsTableRow = {
     quoted_precision: string
 };
 
+export type PairRow = {
+    contract: string,
+    delphi_pair_name: string,
+    base_symbol: string,
+    base_precision: string,
+    quote_symbol: string,
+    quote_precision: string,
+    median: number,
+    median_precision: string,
+    updated_at_time: number,
+    updated_at_block: number
+};
+
+const SYMBOL = /^(\d+),([A-Z]{1,7})$/;
+const MAX_PRECISION = BigInt(2 ** 31 - 1);
+
 type ChainRpc = {
     get_info(): Promise<any>,
     get_table_rows(params: any): Promise<any>
@@ -25,24 +43,41 @@ type ChainRpc = {
 
 class NodeBehindError extends Error {}
 
-export function oraclePairToDatabaseRow(contract: string, table: PairsTableRow): any {
+/**
+ * Maps a pair of the oracle to its delphioracle_pairs row, or to null when it
+ * has no row form. A price is wrong with any precision but the real
+ * one, so such a pair is left out as a whole.
+ */
+export function oraclePairToDatabaseRow(contract: string, table: PairsTableRow): PairRow | null {
+    const base = SYMBOL.exec(table.base_symbol);
+    const quote = SYMBOL.exec(table.quote_symbol);
+
+    if (!base || !quote || BigInt(table.quoted_precision) > MAX_PRECISION) {
+        logger.warn('DelphiOracle: ignoring a pair without a row form', {
+            pair: table.name, base_symbol: table.base_symbol, quote_symbol: table.quote_symbol,
+            quoted_precision: table.quoted_precision
+        });
+
+        return null;
+    }
+
     return {
         contract,
-        delphi_pair_name: table.name,
-        base_symbol: table.base_symbol.split(',')[1],
-        base_precision: table.base_symbol.split(',')[0],
-        quote_symbol: table.quote_symbol.split(',')[1],
-        quote_precision: table.quote_symbol.split(',')[0],
+        delphi_pair_name: encodeDatabaseName(table.name),
+        base_symbol: base[2],
+        base_precision: base[1],
+        quote_symbol: quote[2],
+        quote_precision: quote[1],
         median: 1, // should not be 0
-        median_precision: table.quoted_precision,
+        median_precision: String(table.quoted_precision),
         updated_at_time: 0,
         updated_at_block: 0
     };
 }
 
 /**
- * Reads one oracle pair from the chain and returns its delphioracle_pairs row,
- * or null when the chain does not have the pair.
+ * Reads one oracle pair by its chain name and returns its delphioracle_pairs
+ * row, or null when the chain has no such pair or none that can be stored.
  *
  * The caller drops data on null, so only a complete answer from a node that has
  * reached `blockNum` gives it. A failed read, an answer that is not usable and a
@@ -50,7 +85,7 @@ export function oraclePairToDatabaseRow(contract: string, table: PairsTableRow):
  */
 export async function fetchOraclePair(
     rpc: ChainRpc, contract: string, pair: string, blockNum: number, retryOptions: RetryOptions = {}
-): Promise<any | null> {
+): Promise<PairRow | null> {
     await retryTransient(async () => {
         const headBlock = Number(String((await rpc.get_info()).head_block_num));
 

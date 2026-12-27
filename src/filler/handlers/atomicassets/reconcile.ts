@@ -13,7 +13,7 @@
  */
 import { PoolClient } from 'pg';
 import { deserialize, CachedObjectSchema } from '@atomichub/atomicassets';
-import { encodeDatabaseJson } from '../../utils';
+import { encodeDatabaseJson, encodeDatabaseName } from '../../utils';
 import logger from '../../../utils/logger';
 
 export interface ReconcileRpc {
@@ -159,7 +159,7 @@ async function walkScopedTable(
         const rows = await walkTable(rpc, code, scope, table);
 
         for (const row of rows) {
-            out.push({ scope, row });
+            out.push({ scope: encodeDatabaseName(scope), row });
         }
     }
 
@@ -314,7 +314,7 @@ export async function reconcileAtomicAssetsContract(
         for (const { scope, row } of schemaTypeRows) {
             const result = await client.query(
                 'UPDATE atomicassets_schemas SET types = $1 WHERE contract = $2 AND collection_name = $3 AND schema_name = $4',
-                [row.format_type.map((entry: any) => JSON.stringify(entry)), contract, scope, row.schema_name]
+                [row.format_type.map((entry: any) => encodeDatabaseJson(entry)), contract, scope, row.schema_name]
             );
             counts.schemaTypesSeeded += result.rowCount;
         }
@@ -330,7 +330,7 @@ export async function reconcileAtomicAssetsContract(
     // is a field on the row, mirrored by the live authorswaps processor which
     // reads delta.value.collection_name rather than delta.scope).
     const authorSwapRows = await walkTable(rpc, contract, contract, 'authorswaps');
-    const onChainSwapCollections = authorSwapRows.map(row => row.collection_name);
+    const onChainSwapCollections = authorSwapRows.map(row => encodeDatabaseName(row.collection_name));
 
     await client.query('BEGIN');
     try {
@@ -338,7 +338,7 @@ export async function reconcileAtomicAssetsContract(
             const result = await client.query(
                 'UPDATE atomicassets_collections SET new_author_name = $1, new_author_date = $2 ' +
                 'WHERE contract = $3 AND collection_name = $4',
-                [row.new_author, Number(row.acceptance_date) * 1000, contract, row.collection_name]
+                [encodeDatabaseName(row.new_author), Number(row.acceptance_date) * 1000, contract, encodeDatabaseName(row.collection_name)]
             );
             counts.authorSwapsSeeded += result.rowCount;
         }

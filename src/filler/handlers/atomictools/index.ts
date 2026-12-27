@@ -131,6 +131,7 @@ export default class AtomicToolsHandler extends ContractHandler {
     async register(processor: DataProcessor): Promise<() => any> {
         const destructors: Array<() => any> = [];
 
+        destructors.push(processor.registerContractLogs(this.args.atomictools_account, ['lognewlink', 'loglinkstart']));
         destructors.push(configProcessor(this, processor));
         destructors.push(linkProcessor(this, processor));
 

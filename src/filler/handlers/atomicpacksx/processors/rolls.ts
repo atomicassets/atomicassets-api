@@ -1,6 +1,7 @@
 import AtomicPacksHandler, { AtomicPacksUpdatePriority } from '../index';
 import DataProcessor from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
+import { encodeDatabaseJson } from '../../../utils';
 import { ShipBlock } from '../../../../types/ship';
 import { EosioActionTrace, EosioTransaction } from '../../../../types/eosio';
 import { eosioTimestampToDate } from '../../../../utils/eosio';
@@ -71,7 +72,7 @@ export function rollsProcessor(core: AtomicPacksHandler, processor: DataProcesso
                     )`,
                 [
                     trace.act.data.total_odds,
-                    JSON.stringify(trace.act.data.outcomes ?? []),
+                    encodeDatabaseJson(trace.act.data.outcomes ?? []),
                     block.block_num,
                     eosioTimestampToDate(block.timestamp).getTime(),
                     contract,

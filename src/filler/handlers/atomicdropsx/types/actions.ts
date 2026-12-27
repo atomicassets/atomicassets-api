@@ -34,9 +34,9 @@ export type LogNewDropActionData = {
     settlement_symbol?: string,
     price_recipient: string,
     auth_required: boolean,
-    account_limit?: number,
+    account_limit?: number | string,
     account_limit_cooldown?: number,
-    max_claimable?: number,
+    max_claimable?: number | string,
     start_time?: number,
     end_time?: number,
     display_data?: string,
@@ -56,9 +56,9 @@ export type SetDropPriceActionData = {
 
 export type SetDropLimitActionData = {
     drop_id: string,
-    account_limit: number,
+    account_limit: number | string,
     account_limit_cooldown: number,
-    max_claimable?: number,  // WAX's setdroplimit may not include this - setdropmax does
+    max_claimable?: number | string,  // WAX's setdroplimit may not include this - setdropmax does
     [key: string]: unknown,
 };
 
@@ -84,7 +84,7 @@ export type EraseDropActionData = {
 export type ClaimDropActionData = {
     claimer: string,
     drop_id: string,
-    claim_amount: number,
+    claim_amount: number | string,
     intended_delphi_median?: string,
     referrer?: string,
     country?: string,
@@ -110,7 +110,7 @@ export type TriggerDropActionData = {
     authorized_account: string,
     drop_id: string,
     recipient: string,
-    amount: number,
+    amount: number | string,
     trigger_provider: string,
     trigger_identifier: string,
 };
@@ -124,6 +124,6 @@ export type LogClaimActionData = {
     claim_id?: string,
     claimer: string,
     drop_id: string,
-    amount: number,
+    amount: number | string,
     total_price?: string,
 };

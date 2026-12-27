@@ -8,7 +8,6 @@ import ApiNotificationSender from '../../../notifier';
 import { AcceptBuyofferActionData, CancelBuyofferActionData, DeclineBuyofferActionData, LogNewBuyofferActionData } from '../types/actions';
 import { preventInt64Overflow } from '../../../../utils/binary';
 import { normalizeMarketplace } from '../../../../utils/marketplace';
-import logger from '../../../../utils/logger';
 import { buyofferDissolvesAsLegacyBundle } from '../legacy-bundles';
 
 export function buyofferProcessor(core: AtomicMarketHandler, processor: DataProcessor, notifier: ApiNotificationSender): () => any {
@@ -18,13 +17,6 @@ export function buyofferProcessor(core: AtomicMarketHandler, processor: DataProc
     destructors.push(processor.onActionTrace(
         contract, 'lognewbuyo',
         async (db: ContractDBTransaction, block: ShipBlock, tx: EosioTransaction, trace: EosioActionTrace<LogNewBuyofferActionData>): Promise<void> => {
-            // fix issue that action could be called by a different account
-            if (trace.act.authorization.find(authorization => authorization.actor !== core.args.atomicmarket_account)) {
-                logger.warn('Received lognewbuyoffer from invalid authorization');
-
-                return;
-            }
-
             await db.insert('atomicmarket_buyoffers', {
                 market_contract: core.args.atomicmarket_account,
                 buyoffer_id: trace.act.data.buyoffer_id,

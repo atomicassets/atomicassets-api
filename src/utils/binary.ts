@@ -22,7 +22,7 @@ export function serializeUInt(n: bigint | string, size: number = 8): bigint {
     return num;
 }
 
-export function preventInt64Overflow(n: bigint | string): string {
+export function preventInt64Overflow(n: bigint | string | number): string {
     const num = BigInt(n);
 
     if (num > BigInt('9223372036854775807')) {
@@ -54,11 +54,54 @@ export function binToHex(data: any): string {
     return hex;
 }
 
+const MAX_JSON_DEPTH = 1000;
+
+function exceedsJsonDepth(data: string): boolean {
+    if (data.length <= MAX_JSON_DEPTH * 2) {
+        return false;
+    }
+
+    let depth = 0;
+    let inString = false;
+
+    for (let i = 0; i < data.length; i++) {
+        const char = data[i];
+
+        if (inString) {
+            if (char === '\\') {
+                i += 1;
+            } else if (char === '"') {
+                inString = false;
+            }
+        } else if (char === '"') {
+            inString = true;
+        } else if (char === '{' || char === '[') {
+            depth += 1;
+
+            if (depth > MAX_JSON_DEPTH) {
+                return true;
+            }
+        } else if (char === '}' || char === ']') {
+            depth -= 1;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Parses text that should hold a JSON object and gives an empty object for
+ * anything else.
+ */
 export function parseJsonObject(data: string): any {
     try {
+        if (exceedsJsonDepth(data)) {
+            return {};
+        }
+
         const result = JSON.parse(data);
 
-        if (typeof result === 'object' && !Array.isArray(result)) {
+        if (result !== null && typeof result === 'object' && !Array.isArray(result)) {
             return result;
         }
 
