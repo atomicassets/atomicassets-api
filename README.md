@@ -329,8 +329,8 @@ invalid value stops the server at startup:
 ```
 
 - `active`: pages served at the same time, at least 1.
-- `queued`: requests that may wait for a slot. 0 turns away every request over
-  `active` at once.
+- `queued`: requests that may wait for a slot. With 0, a request over
+  `active` gets HTTP 503 immediately.
 - `wait_ms`: the longest wait for a slot, from 1 to 2147483647 milliseconds. It
   also limits how long a client that reads slowly holds a slot after the server
   has produced the response. The download continues without the slot, so memory
@@ -681,9 +681,8 @@ development; `verbose` and `http` retain info/warn/error output without enabling
 debug. Invalid level names fall back to `info`.
 
 Errors also append as JSON to `./logs/error.log` in every environment. The
-directory is created if needed. Error-file writes are synchronous so command
-line tools that immediately exit retain their diagnostics; stdout follows its
-normal stream behavior.
+directory is created if needed. Writes to the error file are synchronous, so a
+command line tool that exits right after an error still has it in the file.
 
 The error file is best effort. When it cannot be created, opened or written,
 for example because another user owns it or the disk is full, the process keeps
@@ -692,14 +691,12 @@ errors to stdout only. Each later error tries the file again, so it resumes
 without a restart. Errors logged in between are not added to the file.
 
 [Log format: JSON lines](UPGRADING.md#log-format-json-lines) in `UPGRADING.md`
-lists what changed. Existing log collectors that parse the former colored text
-format must switch to the JSON fields.
+describes the fields of a record.
 
-ABI/code updates for contracts with active action or table listeners stay at
-info, including wildcard and binary-only listeners. Inactive head-only
-listeners do not count during catch-up. Updates for untracked contracts and
-duplicate cache entries are debug-only; deserialization and persistence errors
-remain visible. Caching and database writes still cover untracked contracts.
+ABI and code updates are info lines for a contract that an active handler listens
+to, and debug lines for every other contract. During catch-up, a listener that
+runs only at the chain head is not active. The filler stores the updates in both
+cases.
 
 For a serialization/dispatch microbenchmark, run:
 
@@ -750,18 +747,18 @@ session is connected to the database.
 `pnpm test:integration` runs against an already initialized test database and
 fails when prerequisites are missing. `pnpm test:watch` (also `dev:test:watch`)
 watches unit tests. `pnpm test:coverage` produces unit coverage in `coverage/`
-(text, HTML, LCOV and JSON); `pnpm test:coverage:ci` initializes the database and
-covers both projects. The e2e command remains the combined unit/integration suite;
-there is no separate chain-backed e2e suite.
+(text, HTML, LCOV and JSON); `pnpm test:coverage:ci` initializes the database
+and covers both projects. `pnpm test:e2e` runs the unit and integration suites
+together. No suite uses a live chain.
 
 Vitest gives each test file its own process. Unit files run in parallel, so they
 must not share files, ports or other outside state. Integration files share one
 database and run one at a time. Keep transaction tests sequential: `txit` shares
 one PostgreSQL client and always rolls back after each test, including
-initialization or assertion failures.
-A fake Sinon clock must leave `nextTick` real, or the test worker can hang; lint
-checks options that are written in the call. Sinon remains for the existing spies/stubs. Production still builds as CommonJS
-with SWC; `@swc-node/register` also remains for `test:init-db`.
+initialization or assertion failures. A fake Sinon clock must leave `nextTick`
+real, or the test worker can hang; lint checks options that are written in the
+call. Spies and stubs use Sinon. The production build is CommonJS, compiled with
+SWC, and `test:init-db` runs through `@swc-node/register`.
 
 
 ## Releases
