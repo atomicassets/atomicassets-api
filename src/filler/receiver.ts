@@ -454,8 +454,11 @@ export default class StateReceiver implements IShipConsumer {
                 const contractAbi = await this.fetchContractAbiObj(trace.act.account, block.block_num);
 
                 // There is no type to decode an unlisted action with. One the contract authorized
-                // can be a log whose loss would go unnoticed, so it is not skipped here.
-                if (!listsAction(contractAbi, trace.act.name) && !isAuthorizedByContract(trace.act)) {
+                // can be a log whose loss would go unnoticed, so it is not skipped here. Neither
+                // is one under a fallback ABI (block -1), which is not the ABI of this block.
+                if (
+                    abi.block_num >= 0 && !listsAction(contractAbi, trace.act.name) && !isAuthorizedByContract(trace.act)
+                ) {
                     this.skipRecord('unlisted_action', trace.act.account, {
                         name: trace.act.name, block_num: block.block_num, tx_id: tx.id, abi_block_num: abi.block_num
                     });

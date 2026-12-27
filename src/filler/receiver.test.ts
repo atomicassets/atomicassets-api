@@ -503,14 +503,14 @@ describe('StateReceiver', () => {
             actions: [{ name: 'setversion', type: 'setversion', ricardian_contract: '' }],
         });
 
-        function createTraceStub(cachedAbi: ABI | null): { receiver: any; handled: any[] } {
+        function createTraceStub(cachedAbi: ABI | null, abiBlock: number = 100): { receiver: any; handled: any[] } {
             const receiver = Object.create(StateReceiver.prototype);
             const handled: any[] = [];
 
             receiver.name = 'test-reader';
             receiver.skipWarnings = new Map();
             receiver.config = { name: 'test-reader' };
-            receiver.abis = { atomicmarket: { json: cachedAbi, abi: cachedAbi, block_num: 100 } };
+            receiver.abis = { atomicmarket: { json: cachedAbi, abi: cachedAbi, block_num: abiBlock } };
             receiver.modules = { checkTrace: () => true, checkRawTrace: () => true };
             receiver.processor = {
                 actionTraceNeeded: () => ({ process: true, deserialize: true }),
@@ -586,6 +586,39 @@ describe('StateReceiver', () => {
             expect(error).to.be.instanceOf(Error);
             expect(handled).to.deep.equal([]);
             expect(await skipCount('unlisted_action')).to.equal(0);
+        });
+
+        it('does not skip an action under a fallback ABI', async () => {
+            const { receiver, handled } = createTraceStub(abi, -1);
+            let error: Error | undefined;
+
+            try {
+                await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1])), tx);
+            } catch (e) {
+                error = e as Error;
+            }
+
+            expect(error).to.be.instanceOf(Error);
+            expect(handled).to.deep.equal([]);
+            expect(await skipCount('unlisted_action')).to.equal(0);
+        });
+
+        it('accepts the authorization of the contract with any permission', async () => {
+            const logAbi = ABI.from({
+                version: 'eosio::abi/1.1',
+                structs: [{ name: 'logroyfound', base: '', fields: [{ name: 'memo', type: 'string' }] }],
+                actions: [{ name: 'logroyfound', type: 'logroyfound', ricardian_contract: '' }],
+            });
+            const { receiver, handled } = createTraceStub(logAbi);
+            const trace = makeTrace(
+                'logroyfound', Serializer.encode({ abi: logAbi, type: 'logroyfound', object: { memo: 'kept' } }).array
+            );
+            trace.act.authorization = [{ actor: 'atomicmarket', permission: 'other' }];
+
+            await receiver.handleActionTrace(block, trace, tx);
+
+            expect(handled.map(act => act.data)).to.deep.equal([{ memo: 'kept' }]);
+            expect(await skipCount('unauthorized_log')).to.equal(0);
         });
 
         it('counts every skipped trace and logs one warning a minute per contract and reason', async () => {
