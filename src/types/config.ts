@@ -56,7 +56,7 @@ export interface IServerConfig {
         bill_execution_time?: boolean
     };
 
-    // Optional limit on concurrent /v1/assets pages above 100 rows, per process. Requests
+    // Optional limit on concurrent /atomicassets/v1/assets pages above 100 rows, per process. Requests
     // over the limit wait, then get a 503. Without the block nothing waits.
     large_asset_pages?: ILargeAssetPagesConfig;
 

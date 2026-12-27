@@ -21,6 +21,38 @@ describe('Large page queue config', () => {
         expect(await queue.acquire(response()).catch(error => error.code)).to.equal(503);
     });
 
+    it('applies its own active, queued and wait_ms values', async () => {
+        const clock = sinon.useFakeTimers();
+        try {
+            const queue = createLargePageQueue({active: 1, queued: 1, wait_ms: 300})!;
+            const slow = response();
+            const settleSlow = await queue.acquire(slow);
+            const outcomes: string[] = [];
+            const track = (name: string) => queue.acquire(response())
+                .then(() => outcomes.push(name + ' admitted'), error => outcomes.push(name + ' ' + error.code));
+
+            track('second');
+            track('third');
+            await clock.tickAsync(0);
+            expect(outcomes).to.deep.equal(['third 503']);
+            await clock.tickAsync(299);
+            expect(outcomes).to.deep.equal(['third 503']);
+            await clock.tickAsync(1);
+            expect(outcomes).to.deep.equal(['third 503', 'second 503']);
+
+            // A response the client still reads gives its slot back after the same time.
+            settleSlow!();
+            await clock.tickAsync(1);
+            track('fourth');
+            await clock.tickAsync(298);
+            expect(outcomes).to.have.length(2);
+            await clock.tickAsync(1);
+            expect(outcomes[2]).to.equal('fourth admitted');
+        } finally {
+            clock.restore();
+        }
+    });
+
     for (const {config, message} of [
         {config: null, message: /large_asset_pages null/},
         {config: true, message: /large_asset_pages true/},

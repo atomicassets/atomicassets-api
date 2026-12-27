@@ -143,6 +143,17 @@ describe('AtomicMarket Stats API', () => {
                 return () => getTemplateDepthAction({symbol: 'WAX'}, getTestContext(client, {template_id}));
             }
 
+            for (const invert of [true, false]) {
+                txit(`counts them with a median of exactly 1 (${invert ? 'inverted' : 'direct'} pair)`, async () => {
+                    const depth = await seedBook(invert);
+                    await client.query('UPDATE delphioracle_pairs SET median = 1');
+
+                    const {asks} = await depth();
+                    expect(asks.total).to.equal('2');
+                    expect(asks.levels[0]).to.include({price: '40', count: '1'});
+                });
+            }
+
             for (const {invert, converted} of [{invert: true, converted: '160'}, {invert: false, converted: '10'}]) {
                 for (const {name, sql} of [
                     {name: 'the pair is missing', sql: 'DELETE FROM atomicmarket_symbol_pairs'},
