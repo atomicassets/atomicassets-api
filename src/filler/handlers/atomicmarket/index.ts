@@ -624,11 +624,20 @@ export enum AtomicMarketUpdatePriority {
     ACTION_UPDATE_BUYOFFER = ATOMICMARKET_BASE_PRIORITY + 40,
     ACTION_UPDATE_TEMPLATE_BUYOFFER = ATOMICMARKET_BASE_PRIORITY + 40,
     ACTION_LOG_ROYALTIES = ATOMICMARKET_BASE_PRIORITY + 40,
-    // Runs strictly after ACTION_UPDATE_SALE (+40) so deldelphi in the same
-    // db_group_blocks batch never deletes a symbol pair before an earlier
-    // purchasesale in the batch settles against it.
-    TABLE_CONFIG_CLEANUP = ATOMICMARKET_BASE_PRIORITY + 50,
     LOGS = ATOMICMARKET_BASE_PRIORITY
+}
+
+/**
+ * A symbol pair mapping that a config delta removed or changed, and the last
+ * block it still prices.
+ */
+export interface ReplacedSymbolPair {
+    listing_symbol: string;
+    settlement_symbol: string;
+    delphi_contract: string;
+    delphi_pair_name: string;
+    invert_delphi_pair: boolean;
+    last_block: number;
 }
 
 export default class AtomicMarketHandler extends ContractHandler {
@@ -644,6 +653,12 @@ export default class AtomicMarketHandler extends ContractHandler {
     // this database and the rules stay off: see legacy-bundles.ts for why the
     // stored version cannot gate them alone.
     v2MarkerBlock: number | null = null;
+
+    // Mappings replaced in the commit batch being executed, in block order. The
+    // queue applies every config delta of a batch before the first sale of it,
+    // so a sale from an earlier block looks its mapping up here
+    // (processors/sales.ts). Emptied when the batch commits.
+    replacedSymbolPairs: ReplacedSymbolPair[] = [];
 
     static async setup(client: PoolClient): Promise<boolean> {
         const existsQuery = await client.query(

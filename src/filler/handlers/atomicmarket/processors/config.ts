@@ -3,7 +3,7 @@ import { ContractDBTransaction } from '../../../database';
 import { EosioContractRow } from '../../../../types/eosio';
 import { ShipBlock } from '../../../../types/ship';
 import { ConfigTableRow } from '../types/tables';
-import AtomicMarketHandler, { AtomicMarketUpdatePriority } from '../index';
+import AtomicMarketHandler, { AtomicMarketUpdatePriority, ReplacedSymbolPair } from '../index';
 import logger from '../../../../utils/winston';
 import { versionDissolvesBundles } from '../legacy-bundles';
 
@@ -85,18 +85,14 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
 
             // Reconcile supported_symbol_pairs against stored rows on every delta so
             // adddelphi, deldelphi removals, and pair-mapping updates stay reversible.
+            // A mapping that is changed or removed here still prices the sales of the
+            // same commit batch up to this block, which run after every config delta.
             const storedPairsQuery = await db.query(
                 'SELECT listing_symbol, settlement_symbol, delphi_contract, delphi_pair_name, invert_delphi_pair ' +
                 'FROM atomicmarket_symbol_pairs WHERE market_contract = $1',
                 [core.args.atomicmarket_account]
             );
-            const storedPairs = new Map<string, {
-                listing_symbol: string,
-                settlement_symbol: string,
-                delphi_contract: string,
-                delphi_pair_name: string,
-                invert_delphi_pair: boolean
-            }>(
+            const storedPairs = new Map<string, Omit<ReplacedSymbolPair, 'last_block'>>(
                 storedPairsQuery.rows.map(row => [row.listing_symbol + ':' + row.settlement_symbol, row])
             );
             const nextPairKeys = new Set<string>();
@@ -122,6 +118,8 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                     storedPair.delphi_pair_name !== pair.delphi_pair_name ||
                     Boolean(storedPair.invert_delphi_pair) !== Boolean(pair.invert_delphi_pair)
                 ) {
+                    core.replacedSymbolPairs.push({...storedPair, last_block: block.block_num});
+
                     await db.update('atomicmarket_symbol_pairs', {
                         delphi_contract: delta.value.delphioracle_account,
                         delphi_pair_name: pair.delphi_pair_name,
@@ -131,6 +129,21 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                         values: [core.args.atomicmarket_account, listingSymbol, settlementSymbol]
                     }, ['market_contract', 'listing_symbol', 'settlement_symbol']);
                 }
+            }
+
+            const removedPairs = [...storedPairs.entries()].filter(([key]) => !nextPairKeys.has(key));
+
+            for (const [, storedPair] of removedPairs) {
+                core.replacedSymbolPairs.push({...storedPair, last_block: block.block_num});
+
+                await db.delete('atomicmarket_symbol_pairs', {
+                    str: 'market_contract = $1 AND listing_symbol = $2 AND settlement_symbol = $3',
+                    values: [core.args.atomicmarket_account, storedPair.listing_symbol, storedPair.settlement_symbol]
+                });
+            }
+
+            if (removedPairs.length > 0) {
+                logger.info('AtomicMarket: removed ' + removedPairs.length + ' symbol pair(s) from config: ' + removedPairs.map(([key]) => key).join(', '));
             }
 
             // v2 legacy bundle marker (legacy-bundles.ts): a live config delta
@@ -175,43 +188,10 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
         }, AtomicMarketUpdatePriority.TABLE_CONFIG.valueOf()
     ));
 
-    // Delete symbol pairs removed by deldelphi after ACTION_UPDATE_SALE (+40)
-    // so sales settling earlier in the same db_group_blocks batch still join
-    // against atomicmarket_symbol_pairs before the pair disappears.
-    destructors.push(processor.onContractRow(
-        contract, 'config',
-        async (db: ContractDBTransaction, _block: ShipBlock, delta: EosioContractRow<ConfigTableRow>): Promise<void> => {
-            if (!delta.present) {
-                return;
-            }
-
-            const storedPairsQuery = await db.query(
-                'SELECT listing_symbol, settlement_symbol FROM atomicmarket_symbol_pairs WHERE market_contract = $1',
-                [core.args.atomicmarket_account]
-            );
-            const nextPairKeys = new Set<string>(
-                delta.value.supported_symbol_pairs.map(
-                    pair => pair.listing_symbol.split(',')[1] + ':' + pair.settlement_symbol.split(',')[1]
-                )
-            );
-            const removedPairs: string[] = [];
-
-            for (const storedPair of storedPairsQuery.rows) {
-                const key = storedPair.listing_symbol + ':' + storedPair.settlement_symbol;
-                if (!nextPairKeys.has(key)) {
-                    await db.delete('atomicmarket_symbol_pairs', {
-                        str: 'market_contract = $1 AND listing_symbol = $2 AND settlement_symbol = $3',
-                        values: [core.args.atomicmarket_account, storedPair.listing_symbol, storedPair.settlement_symbol]
-                    });
-                    removedPairs.push(key);
-                }
-            }
-
-            if (removedPairs.length > 0) {
-                logger.info('AtomicMarket: removed ' + removedPairs.length + ' symbol pair(s) from config: ' + removedPairs.join(', '));
-            }
-        }, AtomicMarketUpdatePriority.TABLE_CONFIG_CLEANUP.valueOf()
-    ));
+    // The replaced mappings serve only the sales of the batch that replaced them.
+    destructors.push(processor.onCommit(async (): Promise<void> => {
+        core.replacedSymbolPairs = [];
+    }));
 
     // A fork rollback restores atomicmarket_config from the reversible log and
     // stops there, so the handler's own copy of that row would keep the orphaned
