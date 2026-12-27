@@ -2,6 +2,7 @@ import 'mocha';
 import {expect} from 'chai';
 import * as sinon from 'sinon';
 import PQueue from 'p-queue';
+import { ABI, Serializer } from '@wharfkit/antelope';
 
 import Semaphore from '../utils/semaphore';
 import StateReceiver from './receiver';
@@ -489,6 +490,83 @@ describe('StateReceiver', () => {
             expect(secondaryLogged).to.equal(true);
 
             expect((receiver as any).lastDatabaseTransaction).to.equal(null);
+        });
+    });
+
+    describe('actions missing from the contract ABI', () => {
+        const abi = ABI.from({
+            version: 'eosio::abi/1.1',
+            structs: [{ name: 'setversion', base: '', fields: [{ name: 'new_version', type: 'string' }] }],
+            actions: [{ name: 'setversion', type: 'setversion', ricardian_contract: '' }],
+        });
+
+        function createTraceStub(cachedAbi: ABI | null): { receiver: any; handled: any[] } {
+            const receiver = Object.create(StateReceiver.prototype);
+            const handled: any[] = [];
+
+            receiver.config = { name: 'test-reader' };
+            receiver.abis = { atomicmarket: { json: cachedAbi, abi: cachedAbi, block_num: 100 } };
+            receiver.modules = { checkTrace: () => true, checkRawTrace: () => true };
+            receiver.processor = {
+                actionTraceNeeded: () => ({ process: true, deserialize: true }),
+                processActionTrace: (_block: any, _tx: any, trace: any) => handled.push(trace.act),
+            };
+
+            return { receiver, handled };
+        }
+
+        function makeTrace(name: string, binary: Uint8Array): any {
+            return { act: { account: 'atomicmarket', name, data: { binary, block_num: null, json: null } } };
+        }
+
+        const block: any = { block_num: 200 };
+        const tx: any = { id: 'a'.repeat(64) };
+        const payload = Serializer.encode({ abi, type: 'setversion', object: { new_version: '1.3.6' } }).array;
+
+        afterEach(() => sinon.restore());
+
+        it('skips the trace with a warning and still handles the next one', async () => {
+            const { receiver, handled } = createTraceStub(abi);
+            const warn = sinon.stub(logger, 'warn');
+
+            await receiver.handleActionTrace(block, makeTrace('logroyfound', new Uint8Array([1, 2, 3])), tx);
+            await receiver.handleActionTrace(block, makeTrace('setversion', payload), tx);
+
+            expect(handled).to.deep.equal([{ account: 'atomicmarket', name: 'setversion', data: { new_version: '1.3.6' } }]);
+            expect(warn.callCount).to.equal(1);
+            expect(warn.firstCall.args[1]).to.deep.include({
+                account: 'atomicmarket', name: 'logroyfound', block_num: 200, tx_id: tx.id
+            });
+        });
+
+        it('does not skip a listed action that its ABI does not decode', async () => {
+            const { receiver, handled } = createTraceStub(abi);
+            let error: Error | undefined;
+
+            sinon.stub(logger, 'error');
+
+            try {
+                await receiver.handleActionTrace(block, makeTrace('setversion', new Uint8Array([9, 1])), tx);
+            } catch (e) {
+                error = e as Error;
+            }
+
+            expect(error).to.be.instanceOf(Error);
+            expect(handled).to.deep.equal([]);
+        });
+
+        it('does not skip an action without any ABI', async () => {
+            const { receiver, handled } = createTraceStub(null);
+            let error: Error | undefined;
+
+            try {
+                await receiver.handleActionTrace(block, makeTrace('logroyfound', new Uint8Array([1])), tx);
+            } catch (e) {
+                error = e as Error;
+            }
+
+            expect(error?.message).to.equal('ABI not found');
+            expect(handled).to.deep.equal([]);
         });
     });
 

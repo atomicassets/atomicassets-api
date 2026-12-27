@@ -432,6 +432,18 @@ export default class StateReceiver implements IShipConsumer {
                 });
 
                 const contractAbi = await this.fetchContractAbiObj(trace.act.account, block.block_num);
+
+                // A contract can accept an action name that its ABI does not list. There is no
+                // type to decode it with, and a throw here would fail on the same block at every restart.
+                if (!contractAbi.actions.some((action) => String(action.name) === trace.act.name)) {
+                    logger.warn('Skipping trace of an action that is not in the contract ABI', {
+                        account: trace.act.account, name: trace.act.name,
+                        block_num: block.block_num, tx_id: tx.id, abi_block_num: abi.block_num
+                    });
+
+                    return;
+                }
+
                 const type = await this.getActionAbiType(trace.act.account, trace.act.name, block.block_num);
 
                 if (contractAbi && type) {
