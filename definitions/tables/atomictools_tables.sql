@@ -42,7 +42,7 @@ END $$;
 
 CREATE INDEX IF NOT EXISTS atomictools_links_state ON atomictools_links USING btree (state);
 CREATE INDEX IF NOT EXISTS atomictools_links_creator ON atomictools_links USING btree (creator);
-CREATE INDEX IF NOT EXISTS atomictools_links_key_full ON atomictools_links USING btree (key_type, key_data);
+CREATE INDEX IF NOT EXISTS atomictools_links_key_data ON atomictools_links USING hash (key_data);
 CREATE INDEX IF NOT EXISTS atomictools_links_created_at_time ON atomictools_links USING btree (created_at_time);
 CREATE INDEX IF NOT EXISTS atomictools_links_updated_at_time ON atomictools_links USING btree (updated_at_time);
 

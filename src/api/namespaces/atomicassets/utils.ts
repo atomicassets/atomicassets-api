@@ -124,7 +124,7 @@ export function buildDataConditions(values: FilterValues, query: QueryBuilder, o
         }
 
         // The name comparisons take the other index type: ILIKE and the <%
-        // word-similarity operator are served by the trigram GIST index on each
+        // word-similarity operator are served by the trigram GIN index on each
         // column's extracted name, which a jsonb_ops GIN index cannot serve.
         if (typeof values.match === 'string' && values.match.length > 0) {
             const match = query.addVariable('%' + query.escapeLikeVariable(values.match) + '%');

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import { Client } from 'pg';
-import { ABI, Serializer } from '@wharfkit/antelope';
+import { ABI, KeyType, PublicKey, Serializer } from '@wharfkit/antelope';
 import { ObjectSchema, serialize } from '@atomichub/atomicassets';
 
 import ConnectionManager from '../connections/manager';
@@ -59,10 +59,11 @@ const ABIS: Record<string, ABI> = {
         setcoldata: 'collection_name name, data attr[]',
         createauswap: 'collection_name name, new_author name, owner bool',
         authorswaps: 'collection_name name, current_author name, new_author name, acceptance_date uint32',
+        templates2: 'template_id int32, schema_name name, mutable_serialized_data uint8[]',
         collections: 'collection_name name, author name, allow_notify bool, authorized_accounts name[], notify_accounts name[], market_fee float64, serialized_data uint8[]',
         schemas: 'schema_name name, format format[]',
         templates: 'template_id int32, schema_name name, transferable bool, burnable bool, max_supply uint32, issued_supply uint32, immutable_serialized_data uint8[]',
-    }, ['logtransfer', 'lognewoffer', 'logmint', 'setcoldata', 'createauswap'], ['collections', 'schemas', 'templates', 'authorswaps']),
+    }, ['logtransfer', 'lognewoffer', 'logmint', 'setcoldata', 'createauswap'], ['collections', 'schemas', 'templates', 'templates2', 'authorswaps']),
     [MARKET]: buildAbi({
         pair: 'recipient name, weight uint32',
         lognewsale: 'sale_id uint64, seller name, asset_ids uint64[], listing_price asset, settlement_symbol symbol, maker_marketplace name, collection_name name, collection_fee float64',
@@ -556,6 +557,37 @@ describe('ingested values (live database)', { timeout: 60_000 }, () => {
                 mutable_data: { [clean]: { deep: [clean] } }, immutable_data: { half: '\ufffd', pair: '\u{1f600}' },
                 dappinfo: { name: clean }, fieldtypes: {},
             }]);
+    });
+
+    describe('long names and keys', () => {
+        // Printable text without repeated parts.
+        let seed = 1;
+        const long = Array.from({ length: 6000 }, () => {
+            seed = (seed * 48271) % 2147483647;
+
+            return String.fromCharCode(0x21 + seed % 94);
+        }).join('');
+
+        stores('template names', () => [], () => [
+            collectionRow(), schemaRow(), templateRow(long),
+            tableRow(ASSETS, 'templates2', {
+                template_id: 1, schema_name: 'ivschema',
+                mutable_serialized_data: Array.from(serialize({ name: long }, ObjectSchema([{ name: 'name', type: 'string' }]))),
+            }, COLLECTION),
+        ], `SELECT immutable_data->>'name' AS name, mutable_data->>'name' AS mutable_name
+            FROM atomicassets_templates WHERE contract = '${ASSETS}'`, [{ name: long, mutable_name: long }]);
+
+        stores('collection name', () => [], () => [collectionRow(COLLECTION, long)],
+            'SELECT data->>\'name\' AS name FROM atomicassets_collections WHERE contract = \'' + ASSETS + '\'', [{ name: long }]);
+
+        // Compressed point, presence flag, then the length and the text of the domain.
+        const keyBytes = Buffer.concat([
+            Buffer.from([2]), Buffer.alloc(32, 7), Buffer.from([1, 0x80 | (long.length & 0x7f), long.length >> 7]), Buffer.from(long),
+        ]);
+        const key = PublicKey.from({ type: KeyType.WA, compressed: keyBytes });
+
+        stores('link key', () => [contractLog(TOOLS, 'lognewlink', { link_id: 1, creator: USER, key, asset_ids: [1], memo: '' })], () => [],
+            'SELECT key_type, key_data FROM atomictools_links WHERE tools_contract = \'' + TOOLS + '\'', [{ key_type: 2, key_data: keyBytes }]);
     });
 
     describe('json of any depth', () => {

@@ -163,6 +163,42 @@ export function applyDeferredPoolStatementTimeout(pool: Pool, statementTimeoutMs
     };
 }
 
+const CONCURRENT_BUILD = /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(\S+)/i;
+
+/**
+ * Runs the statements of a deferred file one by one, outside a transaction.
+ *
+ * An interrupted concurrent build leaves an invalid index, which IF NOT EXISTS
+ * takes for a finished one. The check runs after the statement, because the
+ * statement waits for a build that another session still runs on the table.
+ */
+export async function runDeferredSql(pool: Pick<Pool, 'query'>, sql: string): Promise<void> {
+    // Strip SQL line comments before splitting on `;` so prose
+    // semicolons inside `-- ...` don't fragment statements.
+    const statements = sql.replace(/--[^\n]*/g, '').split(';').map(s => s.trim()).filter(s => s.length > 0);
+
+    for (const stmt of statements) {
+        logger.info(`Executing deferred: ${stmt.substring(0, 80)}...`);
+        await pool.query(stmt);
+
+        const index = CONCURRENT_BUILD.exec(stmt)?.[1];
+
+        if (!index) {
+            continue;
+        }
+
+        const invalid = await pool.query(
+            'SELECT indexrelid::regclass::text AS name FROM pg_index WHERE indexrelid = to_regclass($1) AND NOT indisvalid', [index]
+        );
+
+        if (invalid.rows.length > 0) {
+            logger.warn(`Index ${index} is invalid. Building it again...`);
+            await pool.query(`DROP INDEX CONCURRENTLY ${invalid.rows[0].name}`);
+            await pool.query(stmt);
+        }
+    }
+}
+
 export async function initBaseTables(database: PostgresConnection): Promise<void> {
     if (!(await database.tableExists('dbinfo'))) {
         logger.info('Could not find base tables. Create them now...');
@@ -298,16 +334,7 @@ export async function runMigrations(database: PostgresConnection): Promise<void>
                         const deferredFilename = `${versionDir}${handlerName}-deferred.sql`;
                         if (fs.existsSync(deferredFilename)) {
                             logger.info(`Running deferred SQL for ${handlerName} v${version}...`);
-                            const sql = fs.readFileSync(deferredFilename, { encoding: 'utf8' });
-                            // Strip SQL line comments before splitting on `;` so prose
-                            // semicolons inside `-- ...` don't fragment statements.
-                            // (1.6.1 shipped without this and crash-looped 6 fillers.)
-                            const stripped = sql.replace(/--[^\n]*/g, '');
-                            const statements = stripped.split(';').map(s => s.trim()).filter(s => s.length > 0);
-                            for (const stmt of statements) {
-                                logger.info(`Executing deferred: ${stmt.substring(0, 80)}...`);
-                                await deferredPool.query(stmt);
-                            }
+                            await runDeferredSql(deferredPool, fs.readFileSync(deferredFilename, { encoding: 'utf8' }));
                             logger.info(`Deferred SQL for ${handlerName} v${version} complete`);
                         }
                     }
