@@ -1,11 +1,14 @@
 import 'mocha';
 import { expect } from 'chai';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as sinon from 'sinon';
 import { ABI } from '@wharfkit/antelope';
 import StateReceiver from './receiver';
 import DataProcessor, { ProcessingState } from './processor';
 import { ModuleLoader } from './modules';
-import logger from '../utils/logger';
+import logger, { createLogger } from '../utils/logger';
 
 describe('receiver logging', () => {
     const sandbox = sinon.createSandbox();
@@ -127,6 +130,53 @@ describe('receiver logging', () => {
             expect(processActionTrace.calledOnce).to.equal(true);
             expect(processContractRow.calledOnce).to.equal(true);
             expect(debug.called).to.equal(false);
+        });
+    }
+
+    for (const failure of ['open', 'write']) {
+        it(`aborts the transaction and rethrows the original error when the error file fails to ${failure}`, async () => {
+            const directory = fs.mkdtempSync(join(tmpdir(), 'atomicassets-receiver-'));
+            try {
+                const errorFile = join(directory, 'error.log');
+                if (failure === 'open') fs.mkdirSync(errorFile);
+                const output: string[] = [];
+                const failing = createLogger({
+                    level: 'error', production: true, errorFile, output: { write: line => output.push(line) }
+                });
+                sandbox.stub(logger, 'error').callsFake(failing.error);
+                if (failure === 'write') {
+                    sandbox.stub(fs, 'writeSync').throws(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }));
+                }
+                const original = new Error('duplicate key value violates unique constraint');
+                const abort = sandbox.stub().rejects(new Error('ROLLBACK failed'));
+                const receiver = Object.create(StateReceiver.prototype) as any;
+                const db = { insert: sandbox.stub().rejects(original), abort };
+                Object.assign(receiver, {
+                    config: { name: 'test' }, currentBlock: 99, lastIrreversibleBlock: 0, collectedBlocks: 0,
+                    lastDatabaseTransaction: db,
+                    database: { startTransaction: sandbox.stub().resolves(db) },
+                    processor: { getState: () => ProcessingState.HEAD },
+                    notifier: { setBlockDistance: sandbox.stub() }
+                });
+                const position = (block_num: number) => ({ block_num, block_id: 'ab'.repeat(32) });
+                let thrown: unknown;
+                try {
+                    await receiver.process({
+                        this_block: position(100), head: position(101), last_irreversible: position(90), block
+                    }, [], []);
+                } catch (error) {
+                    thrown = error;
+                }
+                expect(thrown).to.equal(original);
+                expect(abort.calledOnce).to.equal(true);
+                expect(receiver.lastDatabaseTransaction).to.equal(null);
+                const messages = output.map(line => JSON.parse(line).msg);
+                expect(messages.filter(message => message.startsWith('Cannot write'))).to.have.length(1);
+                expect(messages.filter(message => message.startsWith('Error occurred while'))).to.have.length(2);
+            } finally {
+                sandbox.restore();
+                fs.rmSync(directory, { recursive: true, force: true });
+            }
         });
     }
 });

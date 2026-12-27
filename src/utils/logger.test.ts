@@ -1,6 +1,7 @@
 import 'mocha';
 import { expect } from 'chai';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import * as sinon from 'sinon';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -50,7 +51,7 @@ describe('Pino logger', () => {
         logger.error({ msg: 'external', level: 0, time: 0, error: new Error('failed') });
         const [record] = records();
         expect(record.msg).to.equal('Log event');
-        expect(record.level).to.equal(50);
+        expect(record.level).to.equal('error');
         expect(record.time).to.be.greaterThan(0);
         expect(record.metadata.msg).to.equal('external');
         expect(record.metadata.error.message).to.equal('failed');
@@ -76,7 +77,8 @@ describe('Pino logger', () => {
         logger.info('info');
         logger.warn('warning');
         logger.error('error');
-        expect(records().map(record => record.level)).to.deep.equal([30, 40, 50]);
+        expect(records().map(record => record.level)).to.deep.equal(['info', 'warn', 'error']);
+        expect(errors.map(line => JSON.parse(line).level)).to.deep.equal(['error']);
         expect(errors.map(line => JSON.parse(line).msg)).to.deep.equal(['error']);
     });
 
@@ -103,7 +105,7 @@ describe('Pino logger', () => {
             const { logger, records } = capture(level, false);
             expect(logger.isLevelEnabled('debug')).to.equal(true);
             logger.debug('enabled');
-            expect(records()[0].level).to.equal(20);
+            expect(records()[0].level).to.equal('debug');
         });
     }
 
@@ -113,7 +115,7 @@ describe('Pino logger', () => {
             expect(logger.isLevelEnabled('debug')).to.equal(false);
             logger.debug('disabled');
             logger.info('enabled');
-            expect(records().map(record => record.level)).to.deep.equal([30]);
+            expect(records().map(record => record.level)).to.deep.equal(['info']);
         });
     }
 
@@ -142,9 +144,137 @@ describe('Pino logger', () => {
                 const records = readFileSync(join(directory, 'logs/error.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
                 expect(records).to.have.length(2);
                 expect(records[0].err.stack).to.contain('exit diagnostic');
+                expect(records[0].level).to.equal('error');
             } finally {
                 rmSync(directory, { recursive: true, force: true });
             }
         });
     }
+
+    describe('best-effort error file', () => {
+        let directory: string;
+        beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'atomicassets-logger-')); });
+        afterEach(() => {
+            sinon.restore();
+            rmSync(directory, { recursive: true, force: true });
+        });
+
+        function withFile(errorFile: string, level = 'info') {
+            const output: string[] = [];
+            const logger = createLogger({
+                level, production: true, errorFile, output: { write: line => output.push(line) }
+            });
+            return { logger, records: () => output.map(line => JSON.parse(line)) };
+        }
+
+        function diskFull() {
+            return Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+        }
+
+        // Both cases fail for root as well, unlike a mode-bit check.
+        const unusable: Record<string, () => string> = {
+            'the directory cannot be created': () => {
+                writeFileSync(join(directory, 'logs'), '');
+                return join(directory, 'logs', 'error.log');
+            },
+            'the file cannot be opened': () => {
+                mkdirSync(join(directory, 'error.log'));
+                return join(directory, 'error.log');
+            }
+        };
+
+        for (const [name, prepare] of Object.entries(unusable)) {
+            it(`keeps logging to stdout with one warning when ${name}`, () => {
+                const file = prepare();
+                const { logger, records } = withFile(file);
+                expect(records()).to.have.length(1);
+                const failure = new Error('original failure');
+                expect(() => { logger.error('first', failure); logger.error('second'); }).not.to.throw();
+                const [warning, first, second, ...rest] = records();
+                expect(warning.level).to.equal('warn');
+                expect(warning.msg).to.contain(file);
+                expect(warning.err.code).to.be.a('string');
+                expect(first.err.message).to.equal('original failure');
+                expect(second.msg).to.equal('second');
+                expect(rest).to.deep.equal([]);
+            });
+        }
+
+        it('shows the warning at LOG_LEVEL=error and stays quiet at silent', () => {
+            const file = unusable['the file cannot be opened']();
+            expect(withFile(file, 'error').records().map(record => record.level)).to.deep.equal(['warn']);
+            expect(withFile(file, 'silent').records()).to.deep.equal([]);
+        });
+
+        it('starts writing the file once the path becomes usable', () => {
+            const file = unusable['the file cannot be opened']();
+            const { logger, records } = withFile(file);
+            rmSync(file, { recursive: true });
+            logger.error('recovered');
+            expect(JSON.parse(readFileSync(file, 'utf8')).msg).to.equal('recovered');
+            expect(records().map(record => record.level)).to.deep.equal(['warn', 'error']);
+        });
+
+        it('survives write errors with one warning and resumes when space returns', () => {
+            const file = join(directory, 'error.log');
+            const { logger, records } = withFile(file);
+            logger.error('before');
+            const write = sinon.stub(fs, 'writeSync').throws(diskFull());
+            expect(() => { logger.error('during 1', new Error('original failure')); logger.error('during 2'); }).not.to.throw();
+            write.restore();
+            logger.error('after');
+            expect(records().filter(record => record.level === 'warn')).to.have.length(1);
+            const errors = records().filter(record => record.level === 'error');
+            expect(errors.map(record => record.msg)).to.deep.equal(['before', 'during 1', 'during 2', 'after']);
+            expect(errors[1].err.message).to.equal('original failure');
+            const stored = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+            expect(stored.map(record => record.msg)).to.deep.equal(['before', 'after']);
+        });
+
+        it('completes short writes and keeps a record cut off by a full disk on its own line', () => {
+            const file = join(directory, 'error.log');
+            const { logger } = withFile(file);
+            const original = fs.writeSync as (fd: number, data: Buffer, offset?: number, length?: number) => number;
+            let calls = 0;
+            const write = sinon.stub(fs, 'writeSync').callsFake(((fd: number, data: Buffer, offset = 0) => {
+                calls += 1;
+                // Record one completes after a short write; record two is cut off.
+                if (calls === 4) throw diskFull();
+                return original(fd, data, offset, calls === 2 ? data.length - offset : 10);
+            }) as any);
+            logger.error('short');
+            logger.error('cut off');
+            write.restore();
+            logger.error('after');
+            const lines = readFileSync(file, 'utf8').trim().split('\n');
+            expect(lines).to.have.length(3);
+            expect(JSON.parse(lines[0]).msg).to.equal('short');
+            expect(lines[1]).to.have.length(10);
+            expect(JSON.parse(lines[2]).msg).to.equal('after');
+        });
+
+        for (const production of [true, false]) {
+            it(`does not stop a ${production ? 'production' : 'development'} process with an unusable logs path or a full disk`, function () {
+                const cases = [() => writeFileSync(join(directory, 'logs'), '')];
+                if (existsSync('/dev/full')) cases.push(() => {
+                    rmSync(join(directory, 'logs'));
+                    mkdirSync(join(directory, 'logs'));
+                    symlinkSync('/dev/full', join(directory, 'logs/error.log'));
+                });
+                const script = `const logger = require(${JSON.stringify(resolve(__dirname, 'logger.ts'))}).default;
+                    logger.error('first', new Error('original failure')); logger.error('second');
+                    setTimeout(() => logger.info('still running'), 20);`;
+                for (const prepare of cases) {
+                    prepare();
+                    const child = spawnSync(process.execPath, ['--require', require.resolve('@swc-node/register'), '-e', script], {
+                        cwd: directory, encoding: 'utf8',
+                        env: { ...process.env, NODE_ENV: production ? 'production' : 'development', LOG_LEVEL: 'info' }
+                    });
+                    expect(child.status, child.stderr).to.equal(0);
+                    expect(child.stdout).to.contain('original failure').and.contain('second').and.contain('still running');
+                    expect(child.stdout.match(/Cannot write/g)).to.have.length(1);
+                }
+            });
+        }
+    });
 });
