@@ -361,6 +361,7 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
     const live = 'atomicmarket_get_sale_state(sale.state, offer.state) = 1';
     // The sales filter stores a distinct t<id> token per template, including in bundles.
     // For global listing sorts, scan live listings once instead of probing every template.
+    // Test the two states directly: the planner cannot estimate the sale state function.
     const bulkColumns = countOnly ? 'token, count(*) AS listing_count'
         : 'DISTINCT ON (token) token, sale_id, count(*) OVER (PARTITION BY token) AS listing_count';
     const winners = options.bulk ? `(
@@ -370,7 +371,7 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
             FROM atomicmarket_sales_filters listing
             JOIN atomicmarket_sales sale ON ${saleKey}
             ${offerJoin}
-            WHERE ${listingFilter} AND sale.state = 1 AND ${live}
+            WHERE ${listingFilter} AND sale.state = 1 AND offer.state = 0
         ) expanded
         WHERE token LIKE 't%'
         ${countOnly ? 'GROUP BY token' : 'ORDER BY token, price ASC NULLS LAST, sale_id'}
