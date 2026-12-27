@@ -74,7 +74,8 @@ with:
 - Configuration snippets (with secrets redacted).
 - A minimal reproduction or the request that produced the unexpected
   result.
-- Logs from the filler or server (set `LOG_LEVEL=debug` if needed).
+- Logs from the filler or server (for debug lines, set
+  `LOG_LEVEL=debug` and a `NODE_ENV` other than `production`).
 
 ## Reporting security issues
 

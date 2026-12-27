@@ -253,8 +253,11 @@ pm2 save && pm2 startup        # survive reboots
 pm2 logs                       # follow both processes
 ```
 
-Override `CONFIG_DIR`, `FILLER_MAX_MEMORY`, or `SERVER_MAX_MEMORY` by exporting
-them before `pm2 start`.
+Override `CONFIG_DIR`, `NODE_ENV`, `FILLER_MAX_MEMORY`, or `SERVER_MAX_MEMORY` by
+exporting them before `pm2 start`. `NODE_ENV` defaults to `production`, which
+selects JSON logs and keeps stack traces out of HTTP error responses. A process
+that already runs takes a changed value only from
+`pm2 restart ecosystem.config.cjs --update-env`.
 
 **systemd.** One unit per process. Build once (`pnpm build`), then create
 `/etc/systemd/system/atomicassets-filler.service`:
@@ -270,6 +273,7 @@ Type=simple
 User=atomicassets
 WorkingDirectory=/opt/atomicassets-api
 Environment=CONFIG_DIR=/opt/atomicassets-api/config
+Environment=NODE_ENV=production
 ExecStart=/usr/bin/node --enable-source-maps build/bin/filler.js
 Restart=always
 RestartSec=5
@@ -646,6 +650,63 @@ its own checkpoint, so the swap costs nothing and reverses cleanly. A rate that
 jumps against another node settles it. When the rate holds, measure disk service
 time on the node's state-history volume and check whether the same process also
 carries p2p sync and API traffic.
+
+## Logging
+
+Pino writes newline-delimited JSON to stdout when `NODE_ENV=production`.
+Other environments use readable `pino-pretty` output, which can span several
+lines per record, with colors only on a TTY.
+
+| Setup | stdout format |
+| --- | --- |
+| Container image, `docker-compose.yml` | JSON; the image sets `NODE_ENV=production` |
+| `ecosystem.config.cjs` (PM2) | JSON, unless you export another `NODE_ENV` |
+| systemd unit from this README | JSON, from its `Environment=NODE_ENV=production` line |
+| `pnpm start:*`, `pnpm dev:*`, `pnpm db:*`, or `node build/bin/*.js` from a shell | Pretty text, unless you export `NODE_ENV=production` |
+
+JSON records include `level` as a word (`debug`, `info`, `warn`, `error`),
+`time` in epoch milliseconds, `pid`, `hostname`, and `msg`.
+Additional call arguments live under `metadata` (an array for multiple
+arguments); Error arguments also populate `err` with message, stack, cause,
+and custom fields. Errors inside SQL/event metadata retain their details too.
+
+`LOG_LEVEL` defaults to `info`. Development accepts `debug` for per-action/row
+details. Production never prints debug lines, even with `LOG_LEVEL=debug`. The
+production console obeys the stricter settings: `warn` hides info lines,
+including the filler's progress lines, and `error` also hides warnings.
+`silent` disables stdout and the error file. Legacy `silly` enables debug in
+development; `verbose` and `http` retain info/warn/error output without enabling
+debug. Invalid level names fall back to `info`.
+
+Errors also append as JSON to `./logs/error.log` in every environment. The
+directory is created if needed. Error-file writes are synchronous so command
+line tools that immediately exit retain their diagnostics; stdout follows its
+normal stream behavior.
+
+The error file is best effort. When it cannot be created, opened or written,
+for example because another user owns it or the disk is full, the process keeps
+running, prints one `Cannot write` warning per process to stdout, and logs
+errors to stdout only. Each later error tries the file again, so it resumes
+without a restart. Errors logged in between are not added to the file.
+
+[Log format: JSON lines](UPGRADING.md#log-format-json-lines) in `UPGRADING.md`
+lists what changed. Existing log collectors that parse the former colored text
+format must switch to the JSON fields.
+
+ABI/code updates for contracts with active action or table listeners stay at
+info, including wildcard and binary-only listeners. Inactive head-only
+listeners do not count during catch-up. Updates for untracked contracts and
+duplicate cache entries are debug-only; deserialization and persistence errors
+remain visible. Caching and database writes still cover untracked contracts.
+
+For a serialization/dispatch microbenchmark, run:
+
+```sh
+node --require @swc-node/register scripts/benchmark-logger.cjs
+```
+
+It uses counting sinks, excluding disk/terminal I/O, pretty printing, SHIP and
+database work. Its results do not measure indexing throughput.
 
 ## Development
 

@@ -550,6 +550,75 @@ A value the guards refuse keeps exactly the value it had and is counted in
 `rejected`. That covers text, an empty string, and a magnitude above or below
 what the value's own format can hold.
 
+## Log format: JSON lines
+
+Applies when you move from a release that logs colored text, such as
+`<timestamp> [PID:<pid>] [info] : <message> {...}`, to one that logs JSON. No
+migration or configuration file changes. Check your log parsers, alerts and
+saved searches before the upgrade, because a pattern that no longer matches
+fails silently.
+
+**One JSON object per line.** With `NODE_ENV=production`, stdout prints one
+object per line. `logs/error.log` does so in every environment, and holds errors
+only:
+
+```json
+{"level":"error","time":1767225600000,"pid":1,"hostname":"filler","err":{"type":"Error","message":"connection lost","stack":"Error: connection lost\n    at ..."},"metadata":{"reader":"atomic-1"},"msg":"Error while processing data"}
+```
+
+| Field | Content |
+| --- | --- |
+| `level` | The level as a word: `debug`, `info`, `warn` or `error` |
+| `time` | Epoch milliseconds, not a formatted date |
+| `pid`, `hostname` | The process, in place of `[PID:<pid>]` |
+| `msg` | The message text |
+| `err` | An error passed to the call: type, message, stack and custom fields |
+| `metadata` | The arguments after the message, which can repeat the error |
+
+An existing `logs/error.log` is appended to, so it holds old text lines above the
+JSON lines. Rotate it before the upgrade if a tool parses the whole file.
+
+**Escaped text.** Quotes, backslashes and line breaks inside a message are JSON
+escaped. A search for a plain phrase still matches the raw line. A pattern that
+contains a quote or a line break, the bracketed level, or `[PID:` needs a change.
+
+**`LOG_LEVEL` now applies to the production console.** Earlier releases printed
+info, warnings and errors in production whatever the setting. Now `warn` hides
+info lines, `error` also hides warnings, and `silent` prints nothing and writes
+no error file. The filler's progress lines are info lines, so at `warn` a quiet
+log does not mean that the filler has stalled. Set `LOG_LEVEL=info`, or remove
+it, to keep the earlier output. Level names outside the known set mean `info`.
+
+**Fewer lines for contracts you do not index.** ABI and code updates of a
+contract with no active listener are debug lines now, and production never
+prints debug lines. The filler still stores these updates.
+
+**New error lines for failed ABI and code writes.** A database error while the
+filler stores an ABI or code update was logged at info as already in cache. Only
+a real duplicate is treated that way now. Any other database error is logged at
+`error`, and the filler continues as before. An alert that counts errors can
+fire on a fault that was hidden until now.
+
+**The log directory.** Keep `logs/` under the working directory writable by the
+service user, including a `logs/error.log` that a command run as root created.
+An unwritable directory or file, or a full disk, does not stop the process: it
+prints one `Cannot write` warning, then logs errors to stdout only until the
+file is writable again.
+
+**`NODE_ENV` decides the stdout format.** The container image sets
+`NODE_ENV=production`. `ecosystem.config.cjs` and the systemd unit in the README
+now set it too. Without it, stdout is pretty text that can span several lines per
+record, which a line-based collector splits. For an existing setup:
+
+- PM2: run `pm2 restart ecosystem.config.cjs --update-env`. A plain restart keeps
+  the old environment.
+- systemd: add `Environment=NODE_ENV=production` to each unit, then run
+  `sudo systemctl daemon-reload` and restart both services.
+
+`NODE_ENV=production` also makes the API server leave stack traces out of the
+HTTP error responses that Express generates, and it turns debug lines off. To see
+debug lines, set `NODE_ENV=development` and `LOG_LEVEL=debug`.
+
 ## Removing release-candidate leftovers
 
 Applies only to databases that ran `2.0.0-rc1` through `2.0.0-rc3`. Those
