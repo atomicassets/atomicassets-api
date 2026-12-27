@@ -33,6 +33,18 @@ describe('Pino logger', () => {
         expect(errors).to.have.length(1);
     });
 
+    it('writes an Error argument once and keeps the arguments around it', () => {
+        const { logger, records } = capture();
+        const error = new Error('failed');
+        logger.error('only', error);
+        logger.error('around', 1, error, { reader: 'test' });
+        const [only, around] = records();
+        expect(only.err.message).to.equal('failed');
+        expect(only).not.to.have.property('metadata');
+        expect(around.err.message).to.equal('failed');
+        expect(around.metadata).to.deep.equal([1, { reader: 'test' }]);
+    });
+
     it('keeps nested SQL errors, arrays, primitives and all extra arguments', () => {
         const { logger, records } = capture();
         logger.error('SQL failed', { queryText: 'select $1', values: [123], error: new Error('bad query') });

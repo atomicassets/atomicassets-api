@@ -576,7 +576,7 @@ only:
 | `pid`, `hostname` | The process, in place of `[PID:<pid>]` |
 | `msg` | The message text |
 | `err` | An error passed to the call: type, message, stack and custom fields |
-| `metadata` | The arguments after the message, which can repeat the error |
+| `metadata` | The other arguments after the message |
 
 An existing `logs/error.log` is appended to, so it holds old text lines above the
 JSON lines. Rotate it before the upgrade if a tool parses the whole file.

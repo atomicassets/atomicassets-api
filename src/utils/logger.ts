@@ -171,7 +171,9 @@ export function createLogger(options: {
         const error = first instanceof Error ? first : metadata.find(value => value instanceof Error) as Error | undefined;
         try {
             const message = typeof first === 'string' ? first : first instanceof Error ? first.message : 'Log event';
-            const data = typeof first === 'string' || first instanceof Error ? metadata : [first, ...metadata];
+            // The error is already written as `err`.
+            const data = (typeof first === 'string' || first instanceof Error ? metadata : [first, ...metadata])
+                .filter(value => value !== error || error === undefined);
             // Nest external metadata to prevent collisions with msg/level/time.
             base[level]({
                 ...(error ? { err: error } : {}),
