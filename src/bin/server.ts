@@ -74,7 +74,7 @@ const connection = new ConnectionManager(connectionConfig);
         });
         const server = new Api(serverConfig, connection, httpMetrics);
         if (serverConfig.metrics_port) {
-            new MetricsServer(serverConfig.metrics_port, connection, 'api', {}, httpMetrics).serve();
+            new MetricsServer(serverConfig.metrics_port, connection, 'api', {queryPool: server.queryPool}, httpMetrics).serve();
         }
         await server.listen();
     } catch (e) {

@@ -7,6 +7,30 @@ import {Registry} from 'prom-client';
 import ConnectionManager from '../connections/manager';
 import {expect} from 'chai';
 
+describe('HTTP query pool gauges', () => {
+    const connections = {database: {pool: {totalCount: 1, idleCount: 1, waitingCount: 0}}} as unknown as ConnectionManager;
+    const options = {
+        psql_connection: false, redis_connection: false, readers: false,
+        sales_filters_backlog: false, template_prices_backlog: false,
+    };
+
+    it('reports the live HTTP pool rather than the health connection', async () => {
+        const queryPool = {totalCount: 18, waitingCount: 3, idleCount: 0};
+        const collector = new MetricsCollectorHandler(connections, 'api', 'host', {...options, queryPool});
+        const first = await collector.getMetrics(new Registry());
+        expect(first).to.include('eos_contract_api_pool_clients_count{process="api",hostname="host"} 18');
+        expect(first).to.include('eos_contract_api_waiting_pool_clients_count{process="api",hostname="host"} 3');
+        expect(first).to.include('eos_contract_api_idle_pool_clients_count{process="api",hostname="host"} 0');
+        queryPool.waitingCount = 2;
+        expect(await collector.getMetrics(new Registry())).to.include('waiting_pool_clients_count{process="api",hostname="host"} 2');
+    });
+
+    it('retains the manager pool for a filler', async () => {
+        const collector = new MetricsCollectorHandler(connections, 'filler', 'host', options);
+        expect(await collector.getMetrics(new Registry())).to.include('pool_clients_count{process="filler",hostname="host"} 1');
+    });
+});
+
 let hasFullConfig = false;
 try {
     require('../../config/connections.config.json');

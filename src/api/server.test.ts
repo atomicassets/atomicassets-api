@@ -1,11 +1,55 @@
 import {expect} from 'chai';
 import express from 'express';
 import supertest from 'supertest';
+import sinon from 'sinon';
+import RedisStore from 'rate-limit-redis';
 
 import ConnectionManager from '../connections/manager';
 import {IServerConfig} from '../types/config';
 import {mergeRequestData} from './namespaces/utils';
 import {HTTPServer} from './server';
+
+describe('Disconnected request billing', () => {
+    for (const outcome of ['success', 'error', 'whitelisted']) {
+        it(`preserves execution charges on disconnected ${outcome}`, async () => {
+            const increment = sinon.stub(RedisStore.prototype, 'increment').resolves({
+                totalHits: 1, resetTime: new Date(Date.now() + 60000),
+            });
+            const connection = {
+                database: {createPool: () => ({})},
+                redis: {ioRedis: {call: async () => 'sha'}},
+                chain: {name: 'test', rpc: {get_info: () => new Promise(() => {})}},
+            } as unknown as ConnectionManager;
+            const config = {
+                rate_limit: {interval: 60, requests: 240, bill_execution_time: true},
+                peer_whitelist: outcome === 'whitelisted' ? ['127.0.0.1', '::1'] : [],
+            } as IServerConfig;
+            const server = new HTTPServer(config, connection);
+            const now = Date.now();
+            const clock = sinon.stub(Date, 'now').returns(now);
+            try {
+                const app = server.web.express;
+                app.get('/billing', server.web.limiter, async (req, res, next) => {
+                    const handler = server.web.returnAsJSON(async () => {
+                        clock.returns(now + 2500);
+                        res.destroyed = true;
+                        if (outcome === 'error') throw new Error('query failed');
+                        return [];
+                    }, {args: {}} as never);
+                    await handler(req, res, next);
+                    res.destroyed = false;
+                    res.end();
+                });
+                await supertest(app).get('/billing').expect(200);
+                expect(increment.callCount).to.equal(outcome === 'whitelisted' ? 0 : 3);
+            } finally {
+                clock.restore();
+                increment.restore();
+                server.socket.io.close();
+            }
+        });
+    }
+});
 
 describe('WebServer request parsers', () => {
     const limit = 10 * 1024 * 1024;
@@ -28,6 +72,47 @@ describe('WebServer request parsers', () => {
 
     after(() => {
         server.socket.io.close();
+    });
+
+    it('skips dispatch and serialization after disconnect', async () => {
+        let closed = false;
+        let calls = 0;
+        let replies = 0;
+        let detected = false;
+        const handler = server.web.returnAsJSON(async (_, ctx) => {
+            calls++;
+            closed = true;
+            detected = ctx.isDisconnected?.();
+            return [];
+        }, {args: {}} as never);
+        const response = {
+            get destroyed() { return closed; },
+            json: () => { replies++; },
+        } as unknown as express.Response;
+        const request = {query: {}} as express.Request;
+        await handler(request, response, () => {});
+        await handler(request, response, () => {});
+        expect(calls).to.equal(1);
+        expect(detected).to.equal(true);
+        expect(replies).to.equal(0);
+    });
+
+    it('shares serialized bytes across compressed and plain replies with the same payload', async () => {
+        const sharedReply: {body?: Buffer} = {};
+        let serializations = 0;
+        const page = [{asset_id: '42', name: 'A'.repeat(2048) + '🎴'}];
+        app.get('/shared', server.web.returnAsJSON(async (_, ctx) => {
+            ctx.sharedReply = sharedReply;
+            return {toJSON: () => { serializations++; return page; }};
+        }, {args: {}} as never));
+        const compressed = await supertest(app).get('/shared').set('Accept-Encoding', 'gzip')
+            .expect('Content-Encoding', 'gzip').expect('Content-Type', /application\/json; charset=utf-8/).expect(200);
+        const plain = await supertest(app).get('/shared').set('Accept-Encoding', 'identity').expect(200);
+        expect(plain.body.data).to.deep.equal(page);
+        expect(plain.body.success).to.equal(true);
+        expect(plain.body.query_time).to.be.a('number');
+        expect(compressed.body).to.deep.equal(plain.body);
+        expect(serializations).to.equal(1);
     });
 
     it('parses JSON before merging body values over query parameters', async () => {
