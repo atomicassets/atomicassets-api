@@ -397,7 +397,8 @@ export function statsEndpoints(core: AtomicMarketNamespace, server: HTTPServer, 
                     tags: ['stats'],
                     summary: 'Get active template buy offers and sales by settlement price',
                     description: 'Bids descend and asks ascend from the best price. Each bundle counts once at its full price. ' +
-                        'Asks use current converted amounts, which can differ from indexed sale order. Empty sides have no levels and zero totals. ' +
+                        'Asks use current converted amounts, which can differ from indexed sale order. ' +
+                        'Sales listed in another currency are left out while no exchange rate exists. Empty sides have no levels and zero totals. ' +
                         'Unknown or filtered templates return an empty book. Deleted templates are excluded by default.',
                     parameters: [
                         {name: 'template_id', in: 'path', required: true, schema: {type: 'string'}, example: '906983'},

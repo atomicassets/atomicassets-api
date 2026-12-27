@@ -646,13 +646,19 @@ export async function getTemplateDepthAction(params: RequestValues, ctx: AtomicM
             FROM atomicmarket_sales_filters listing
             JOIN atomicmarket_sales sale ON sale.market_contract = listing.market_contract AND sale.sale_id = listing.sale_id
             JOIN atomicassets_offers offer ON offer.contract = sale.assets_contract AND offer.offer_id = sale.offer_id
-            LEFT JOIN atomicmarket_symbol_pairs pair ON pair.market_contract = sale.market_contract
+            -- Only a positive median converts a price. The conversion divides by it for direct pairs.
+            LEFT JOIN (
+                atomicmarket_symbol_pairs pair
+                JOIN delphioracle_pairs oracle ON oracle.contract = pair.delphi_contract
+                    AND oracle.delphi_pair_name = pair.delphi_pair_name AND oracle.median > 0
+            ) ON pair.market_contract = sale.market_contract
                 AND pair.listing_symbol = sale.listing_symbol AND pair.settlement_symbol = sale.settlement_symbol
-            LEFT JOIN delphioracle_pairs oracle ON oracle.contract = pair.delphi_contract AND oracle.delphi_pair_name = pair.delphi_pair_name
             WHERE EXISTS (SELECT FROM target) AND listing.filter && ARRAY['t' || $4::text]
                 AND listing.assets_contract = $1 AND listing.market_contract = $2
                 AND listing.settlement_symbol = $3 AND listing.sale_state = 1
                 AND atomicmarket_get_sale_state(sale.state, offer.state) = 1
+                -- Without a conversion the amount is in the listing currency, and the sale cannot settle.
+                AND (sale.listing_symbol = sale.settlement_symbol OR oracle.median IS NOT NULL)
             GROUP BY 2
         ), depth AS (
             SELECT *, sum(count) OVER book AS cumulative_count, row_number() OVER book AS position,

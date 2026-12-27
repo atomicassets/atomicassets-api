@@ -85,6 +85,54 @@ describe('AtomicMarket Stats API', () => {
             expect(sampled.spread).to.equal('1');
         });
 
+        describe('asks listed in another currency', () => {
+            async function seedBook(invert: boolean): Promise<() => ReturnType<typeof getTemplateDepthAction>> {
+                await client.createContractReader();
+                await client.createToken({token_symbol: 'WAX'});
+                await client.query(`
+                    INSERT INTO delphioracle_pairs (contract, delphi_pair_name, median, median_precision,
+                        base_symbol, base_precision, quote_symbol, quote_precision, updated_at_block, updated_at_time)
+                    VALUES ('dotest', 'usdwax', 4, 0, 'USD', 8, 'WAX', 8, 1, 1)
+                `);
+                await client.query(`
+                    INSERT INTO atomicmarket_symbol_pairs (market_contract, listing_symbol, settlement_symbol,
+                        delphi_contract, delphi_pair_name, invert_delphi_pair)
+                    VALUES ('amtest', 'USD', 'WAX', 'dotest', 'usdwax', $1)
+                `, [invert]);
+                const {template_id, collection_name} = await client.createTemplate();
+                const sale = {collection_name, settlement_symbol: 'WAX'};
+                await client.createFullSale({...sale, listing_symbol: 'USD', listing_price: 40}, {template_id});
+                await client.createFullSale({...sale, listing_symbol: 'WAX', listing_price: 1000}, {template_id});
+                await client.createTemplateBuyOffer({template_id, collection_name, token_symbol: 'WAX',
+                    state: TemplateBuyofferState.LISTED, price: 100});
+                await client.refreshSalesFilters();
+                return () => getTemplateDepthAction({symbol: 'WAX'}, getTestContext(client, {template_id}));
+            }
+
+            for (const {invert, converted} of [{invert: true, converted: '160'}, {invert: false, converted: '10'}]) {
+                for (const {name, sql} of [
+                    {name: 'the pair is missing', sql: 'DELETE FROM atomicmarket_symbol_pairs'},
+                    {name: 'the median is missing', sql: 'UPDATE delphioracle_pairs SET median = NULL'},
+                    {name: 'the median is zero', sql: 'UPDATE delphioracle_pairs SET median = 0'},
+                    {name: 'the median is negative', sql: 'UPDATE delphioracle_pairs SET median = -4'}
+                ]) {
+                    txit(`leaves them out when ${name} (${invert ? 'inverted' : 'direct'} pair)`, async () => {
+                        const depth = await seedBook(invert);
+                        const before = await depth();
+                        expect(before.asks.total).to.equal('2');
+                        expect(before.asks.levels[0].price).to.equal(converted);
+
+                        await client.query(sql);
+                        const after = await depth();
+                        expect(after.asks).to.deep.equal({total: '1', level_count: '1',
+                            levels: [{price: '1000', count: '1', cumulative_count: '1'}]});
+                        expect(after.bids).to.deep.equal(before.bids);
+                        expect(after.spread).to.equal('900');
+                    });
+                }
+            }
+        });
+
         txit('rejects invalid template IDs, unknown or missing symbols and out-of-range limits', async () => {
             const ctx = getTestContext(client, {template_id: '906983'});
             for (const template_id of ['null', '1,2', '-1', '9223372036854775808']) {
