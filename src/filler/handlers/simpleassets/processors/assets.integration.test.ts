@@ -10,6 +10,7 @@ import {
     createTestTransaction,
     createTx,
 } from '../../test-helper';
+import { createHash } from 'crypto';
 import { assetProcessor } from './assets';
 import SimpleAssetsHandler from '../index';
 import DataProcessor, { ProcessingState } from '../../../processor';
@@ -429,6 +430,26 @@ describe('simpleassets assetProcessor', () => {
             );
             expect(assets.rows.map(row => [String(row.asset_id), Number(row.index)])).to.deep.equal([['600', 1], ['601', 2]]);
         });
+    });
+
+    describe('long card groups', () => {
+        for (const buffered of [false, true]) {
+            it(`stores the asset without a group and a number (${buffered ? 'buffered' : 'direct'})`, async () => {
+                const cardid = Array.from({ length: 100 }, (_, i) => createHash('sha256').update(String(i)).digest('hex')).join('').slice(0, 6000);
+                if (buffered) {
+                    db.enableWriteBuffer();
+                }
+
+                await runBatch([createlog(2000, '100', { mdata: { cardid } }), createlog(2000, '101')]);
+                await db.query('SELECT 1');
+
+                const asset = await getAsset('100');
+                expect(asset.mutable_data).to.deep.equal({ cardid });
+                expect(asset.mint_group).to.equal(null);
+                expect(asset.mint_number).to.equal(null);
+                expect(await getMint('101')).to.equal(1);
+            });
+        }
     });
 
     describe('catch-up write buffer', () => {

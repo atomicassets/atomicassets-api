@@ -33,8 +33,12 @@ type PendingCreate = {
 const MAX_GROUP_BYTES = 2000;
 
 function groupValue(value: any): string {
-    // An object can carry its own toString that is no function.
-    return typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '');
+    try {
+        return String(value ?? '');
+    } catch {
+        // Without a string form, the value counts under its JSON form.
+        return JSON.stringify(value);
+    }
 }
 
 /**
