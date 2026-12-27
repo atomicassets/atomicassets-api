@@ -5,6 +5,7 @@ import {TemplateBuyofferState} from '../../../../filler/handlers/atomicmarket';
 import {rejects} from 'node:assert/strict';
 import {getSalesV2Action} from './sales2';
 import {SaleApiState} from '../index';
+import {clearMarketVersionCache} from '../market-version';
 import {expect} from 'chai';
 import {OfferState} from '../../../../filler/handlers/atomicassets';
 
@@ -84,6 +85,39 @@ describe('AtomicMarket Stats API', () => {
             }
             expect(sampled.spread).to.equal('1');
         });
+
+        for (const {version, prices} of [
+            {version: '1.3.6', prices: ['5', '10']},
+            {version: '2.0.0', prices: ['10']}
+        ]) {
+            txit(`${prices.length > 1 ? 'counts' : 'leaves out'} bundles on market version ${version}`, async () => {
+                await client.createContractReader();
+                await client.query(`
+                    INSERT INTO atomicmarket_config (market_contract, assets_contract, delphi_contract, version,
+                        maker_market_fee, taker_market_fee, minimum_auction_duration, maximum_auction_duration,
+                        minimum_bid_increase, auction_reset_duration)
+                    VALUES ('amtest', 'aatest', 'dotest', $1, 0.01, 0.01, 3600, 2592000, 0.1, 120)
+                `, [version]);
+                clearMarketVersionCache();
+                try {
+                    const {template_id, collection_name} = await client.createTemplate();
+                    const bundle = await client.createFullSale({collection_name, listing_price: 5}, {template_id});
+                    const extra = await client.createAsset({collection_name});
+                    await client.createOfferAsset({offer_id: bundle.offer_id, asset_id: extra.asset_id, index: 2});
+                    await client.createFullSale({collection_name, listing_price: 10}, {template_id});
+                    await client.createTemplateBuyOffer({template_id, collection_name, state: TemplateBuyofferState.LISTED, price: 7});
+                    await client.refreshSalesFilters();
+
+                    const depth = await getTemplateDepthAction({symbol: 'TEST'}, getTestContext(client, {template_id}));
+                    expect(depth.asks.levels.map(level => level.price)).to.deep.equal(prices);
+                    expect(depth.asks).to.include({total: String(prices.length), level_count: String(prices.length)});
+                    expect(depth.spread).to.equal(String(Number(prices[0]) - 7));
+                } finally {
+                    // The rollback removes the version, and other tests expect none.
+                    clearMarketVersionCache();
+                }
+            });
+        }
 
         describe('asks listed in another currency', () => {
             async function seedBook(invert: boolean): Promise<() => ReturnType<typeof getTemplateDepthAction>> {

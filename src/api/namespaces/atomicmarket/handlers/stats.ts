@@ -7,6 +7,7 @@ import QueryBuilder from '../../../builder';
 import { buildDataConditions, buildGreylistFilter } from '../../atomicassets/utils';
 import {DB} from '../../../server';
 import {filterQueryArgs} from '../../validation';
+import { marketDissolvesBundles } from '../market-version';
 
 export async function getAllCollectionStatsAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const args = await filterQueryArgs(params, {
@@ -629,6 +630,9 @@ export async function getTemplateDepthAction(params: RequestValues, ctx: AtomicM
     if (args.schema_name.length) template.equalMany('schema_name', args.schema_name);
     await buildGreylistFilter(params, template, {collectionName: 'collection_name'});
 
+    // A market that dissolves bundles cancels such a listing on purchase, so nobody can fill it.
+    const bundleFilter = await marketDissolvesBundles(ctx.db, atomicmarket_account) ? 'AND listing.asset_count <= 1' : '';
+
     // The index can lag the oracle. Reprice matching sales using the indexer's
     // conversion function without loading the full sales view for every order.
     const {rows} = await ctx.db.query<DepthLevel & {side: 'bids' | 'asks', level_count: string}>(`
@@ -659,6 +663,7 @@ export async function getTemplateDepthAction(params: RequestValues, ctx: AtomicM
                 AND atomicmarket_get_sale_state(sale.state, offer.state) = 1
                 -- Without a conversion the amount is in the listing currency, and the sale cannot settle.
                 AND (sale.listing_symbol = sale.settlement_symbol OR oracle.median IS NOT NULL)
+                ${bundleFilter}
             GROUP BY 2
         ), depth AS (
             SELECT *, sum(count) OVER book AS cumulative_count, row_number() OVER book AS position,
