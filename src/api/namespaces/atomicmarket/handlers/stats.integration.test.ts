@@ -1,6 +1,8 @@
 import {initAtomicMarketTest} from '../test';
 import {getTestContext} from '../../../../utils/test';
-import {getTemplateStatsAction} from './stats';
+import {getTemplateDepthAction, getTemplateStatsAction} from './stats';
+import {TemplateBuyofferState} from '../../../../filler/handlers/atomicmarket';
+import {rejects} from 'node:assert/strict';
 import {getSalesV2Action} from './sales2';
 import {SaleApiState} from '../index';
 import {expect} from 'chai';
@@ -9,6 +11,93 @@ import {OfferState} from '../../../../filler/handlers/atomicassets';
 const {client, txit} = initAtomicMarketTest();
 
 describe('AtomicMarket Stats API', () => {
+    describe('getTemplateDepthAction', () => {
+        txit('preserves empty and one-sided books, exact prices, ties, bundles and the spread', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'OTHER'});
+            const {template_id, collection_name} = await client.createTemplate();
+            const ctx = getTestContext(client, {template_id});
+            const depth = () => getTemplateDepthAction({symbol: 'TEST'}, ctx);
+            const empty = {total: '0', level_count: '0', levels: []};
+            const initial = await depth();
+            expect(initial.bids).to.deep.equal(empty);
+            expect(initial.asks).to.deep.equal(empty);
+            expect(initial.spread).to.equal(null);
+            expect(initial.symbol).to.deep.equal({token_symbol: 'TEST', token_precision: 8, token_contract: 'tctest'});
+
+            const bid = {template_id, collection_name, state: TemplateBuyofferState.LISTED, price: '9007199254740993'};
+            await client.createTemplateBuyOffer({...bid, state: TemplateBuyofferState.CANCELED});
+            await client.createTemplateBuyOffer({...bid, state: TemplateBuyofferState.SOLD});
+            await client.createTemplateBuyOffer({...bid, token_symbol: 'OTHER'});
+            await client.createTemplateBuyOffer({...bid, template_id: (await client.createTemplate()).template_id});
+            const sale = {collection_name, listing_price: '9007199254740994'};
+            const bundle = await client.createFullSale(sale, {template_id});
+            const extra = await client.createAsset({collection_name, template_id});
+            await client.createOfferAsset({offer_id: bundle.offer_id, asset_id: extra.asset_id, index: 2});
+            await client.createFullSale(sale, {template_id});
+            await client.createFullSale({...sale, listing_price: '9007199254740995'}, {template_id});
+            await client.createFullSale({...sale, listing_symbol: 'OTHER', settlement_symbol: 'OTHER'}, {template_id});
+            const stale = await client.createFullSale(sale, {template_id});
+            await client.refreshSalesFilters();
+            await client.query('UPDATE atomicassets_offers SET state = $1 WHERE offer_id = $2', [OfferState.ACCEPTED, stale.offer_id]);
+            const asksOnly = await depth();
+            expect(asksOnly.bids).to.deep.equal(empty);
+            expect(asksOnly.spread).to.equal(null);
+            expect(asksOnly.asks).to.deep.equal({total: '3', level_count: '2', levels: [
+                {price: '9007199254740994', count: '2', cumulative_count: '2'},
+                {price: '9007199254740995', count: '1', cumulative_count: '3'}
+            ]});
+            await client.createTemplateBuyOffer(bid);
+            await client.createTemplateBuyOffer(bid);
+            await client.createTemplateBuyOffer({...bid, price: 1});
+            const both = await depth();
+            expect(both.bids).to.deep.equal({total: '3', level_count: '2', levels: [
+                {price: bid.price, count: '2', cumulative_count: '2'},
+                {price: '1', count: '1', cumulative_count: '3'}
+            ]});
+            expect(both.spread).to.equal('1');
+            const blocked = await getTemplateDepthAction({symbol: 'TEST', collection_blacklist: collection_name}, ctx);
+            expect(blocked.bids).to.deep.equal(empty);
+            expect(blocked.asks).to.deep.equal(empty);
+            await client.query('UPDATE atomicmarket_sales SET state = $1 WHERE collection_name = $2', [SaleApiState.SOLD, collection_name]);
+            const bidsOnly = await depth();
+            expect(bidsOnly.bids).to.deep.equal(both.bids);
+            expect(bidsOnly.asks).to.deep.equal(empty);
+            expect(bidsOnly.spread).to.equal(null);
+        });
+
+        txit('aggregates both books beyond 100 orders before limiting levels', async () => {
+            await client.createContractReader();
+            const {template_id, collection_name, schema_name} = await client.createTemplate();
+            const ctx = getTestContext(client, {template_id});
+            for (let i = 1; i <= 105; i++) {
+                await client.createTemplateBuyOffer({template_id, collection_name, state: TemplateBuyofferState.LISTED, price: i});
+                await client.createFullSale({collection_name, listing_price: i + 105}, {template_id, schema_name});
+            }
+            await client.refreshSalesFilters();
+            const all = await getTemplateDepthAction({symbol: 'TEST'}, ctx);
+            const sampled = await getTemplateDepthAction({symbol: 'TEST', limit: '4'}, ctx);
+            for (const side of ['bids', 'asks'] as const) {
+                expect(all[side].levels).to.have.length(105);
+                expect(sampled[side]).to.include({total: '105', level_count: '105'});
+                expect(sampled[side].levels).to.deep.equal([0, 35, 70, 104].map(i => all[side].levels[i]));
+            }
+            expect(sampled.spread).to.equal('1');
+        });
+
+        txit('rejects invalid template IDs, unknown or missing symbols and out-of-range limits', async () => {
+            const ctx = getTestContext(client, {template_id: '906983'});
+            for (const template_id of ['null', '1,2', '-1', '9223372036854775808']) {
+                await rejects(getTemplateDepthAction({symbol: 'TEST'}, getTestContext(client, {template_id})), {code: 400});
+            }
+            await rejects(getTemplateDepthAction({}, ctx), {code: 400});
+            await rejects(getTemplateDepthAction({symbol: 'UNKNOWN'}, ctx), {code: 400});
+            for (const limit of ['1', '1001']) {
+                await rejects(getTemplateDepthAction({symbol: 'TEST', limit}, ctx), {code: 400});
+            }
+        });
+    });
+
     describe('getTemplateStatsAction', () => {
         txit('optionally summarizes current listings independently of historical time and paginates eligible templates', async () => {
             await client.createContractReader();
@@ -123,6 +212,8 @@ describe('AtomicMarket Stats API', () => {
             const sales = await getSalesV2Action({...filters, state: String(SaleApiState.LISTED), sort: 'price', order: 'asc'}, ctx);
             expect(sales[0].sale_id).to.equal(variable.sale_id);
             expect(sales[0].price.amount).to.equal('12');
+            const depth = await getTemplateDepthAction({symbol: 'WAX'}, getTestContext(client, {template_id}));
+            expect(depth.asks.levels.map(level => level.price)).to.deep.equal(['10', '12']);
             const page = await getTemplateStatsAction({...filters, include_listings: 'true'}, ctx);
             expect(page.results[0].listing_count).to.equal('2');
             expect(page.results[0].lowest_listing_price).to.deep.equal(sales[0].price);
