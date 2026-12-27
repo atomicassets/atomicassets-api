@@ -242,7 +242,7 @@ export async function buildAssetFilter(
     }
 }
 
-export async function buildGreylistFilter(values: FilterValues, query: QueryBuilder, columns: { collectionName?: string, account?: string[] }): Promise<void> {
+export async function buildGreylistFilter(values: FilterValues, query: QueryBuilder, columns: { collectionName?: string, account?: string[] }): Promise<{whitelistSize?: number}> {
     const args = await filterQueryArgs(values, {
         collection_blacklist: {type: 'list[name]'},
         collection_whitelist: {type: 'list[name]'},
@@ -252,18 +252,14 @@ export async function buildGreylistFilter(values: FilterValues, query: QueryBuil
     const collectionBlacklist: string[] = args.collection_blacklist;
     const collectionWhitelist: string[] = args.collection_whitelist;
 
-    if (columns.collectionName) {
-        if (collectionWhitelist.length > 0 && collectionBlacklist.length > 0) {
-            query.equalMany(columns.collectionName, collectionWhitelist.filter(row => !collectionBlacklist.includes(row)));
-        } else {
-            if (collectionWhitelist.length > 0) {
-                query.equalMany(columns.collectionName, collectionWhitelist);
-            }
-
-            if (collectionBlacklist.length > 0) {
-                query.notMany(columns.collectionName, collectionBlacklist);
-            }
-        }
+    let whitelistSize: number | undefined;
+    if (columns.collectionName && collectionWhitelist.length) {
+        const blocked = new Set(collectionBlacklist);
+        const allowed = collectionWhitelist.filter(row => !blocked.has(row));
+        query.equalMany(columns.collectionName, allowed);
+        whitelistSize = allowed.length;
+    } else if (columns.collectionName && collectionBlacklist.length) {
+        query.notMany(columns.collectionName, collectionBlacklist);
     }
 
     if (columns.account?.length && args.account_blacklist.length) {
@@ -272,6 +268,7 @@ export async function buildGreylistFilter(values: FilterValues, query: QueryBuil
             'WHERE ' + columns.account.map(column => ('"unnest" = ' + column)).join(' OR ') + ') '
         );
     }
+    return {whitelistSize};
 }
 
 export async function buildHideOffersFilter(values: FilterValues, query: QueryBuilder, assetTable: string): Promise<void> {
