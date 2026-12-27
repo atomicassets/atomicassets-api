@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Client } from 'pg';
 import {
     createActionTrace,
@@ -69,13 +68,13 @@ describe('configProcessor v2 legacy bundle marker', () => {
     let db: ContractDBTransaction;
     let destroyProcessor: () => any;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 
@@ -291,13 +290,13 @@ describe('configProcessor supported_tokens contract updates', () => {
     let db: ContractDBTransaction;
     let destroyProcessor: () => any;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 
@@ -511,13 +510,13 @@ describe('configProcessor supported_symbol_pairs reconciliation', () => {
     let db: ContractDBTransaction;
     let destroyProcessor: () => any;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 
@@ -738,13 +737,13 @@ describe('configProcessor symbol pairs across a commit batch', () => {
     let core: any;
     let destructors: Array<() => any>;
 
-    before(async () => {
+    beforeAll(async () => {
         const ctx = createProcessorTestContext();
         client = ctx.client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 
@@ -967,12 +966,12 @@ describe('configProcessor symbol pairs with an oracle pair that is not stored', 
     let reads: string[];
     let readPair: (name: string) => any;
 
-    before(async () => {
+    beforeAll(async () => {
         client = createProcessorTestContext().client;
         await client.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await client.end();
     });
 

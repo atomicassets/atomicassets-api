@@ -37,8 +37,16 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Test
-        run: pnpm test
+      - name: Unit tests and coverage
+        run: pnpm test:coverage
+
+      - name: Upload unit coverage
+        # A failed upload must not fail this required check.
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-coverage
+          path: coverage/
 
       - name: Release notes script
         run: bash scripts/release-notes.test.sh
@@ -51,8 +59,8 @@ jobs:
       # One leg per supported major, so a migration or a test that leans on a
       # newer server fails here and not on an operator's database. 14 is the
       # floor README.md documents, 16 is the docker-compose.yml default, and 18
-      # is the major the live eca-small-chains CNPG cluster runs. Every leg
-      # finishes even when another fails, so one run shows every affected major.
+      # is the newest supported major. Every leg finishes even when another
+      # fails, so one run shows every affected major.
       fail-fast: false
       matrix:
         postgres: [14, 15, 16, 17, 18]
@@ -69,7 +77,17 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
+      REDIS_TEST_HOST: localhost
+      REDIS_TEST_PORT: 6379
       # init-test-db reads POSTGRES_TEST_* (CI mode). PGSSLMODE override is
       # required because src/connections/postgres.ts defaults to `prefer`,
       # which throws against the GHA postgres service container (no SSL

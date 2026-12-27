@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -284,9 +283,9 @@ describe('Pino logger', () => {
             expect(lines.map(line => JSON.parse(line).msg)).to.deep.equal(['first', 'second']);
         });
 
-        it('does not wait for a reader when the path is a pipe', function () {
+        it('does not wait for a reader when the path is a pipe', ({ skip }) => {
             const file = join(directory, 'error.log');
-            if (spawnSync('mkfifo', [file]).status !== 0) this.skip();
+            if (spawnSync('mkfifo', [file]).status !== 0) skip();
             // A child process, since a blocked open would also block the test runner.
             const script = `const { createLogger } = require(${JSON.stringify(resolve(__dirname, 'logger.ts'))});
                 createLogger({ production: true, errorFile: ${JSON.stringify(file)} }).error('kept');`;
@@ -320,7 +319,7 @@ describe('Pino logger', () => {
         });
 
         for (const production of [true, false]) {
-            it(`does not stop a ${production ? 'production' : 'development'} process with an unusable logs path or a full disk`, function () {
+            it(`does not stop a ${production ? 'production' : 'development'} process with an unusable logs path or a full disk`, () => {
                 const cases = [() => writeFileSync(join(directory, 'logs'), '')];
                 if (existsSync('/dev/full')) cases.push(() => {
                     rmSync(join(directory, 'logs'));

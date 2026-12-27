@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { describe, expect, it } from 'vitest';
 import DataProcessor, {ProcessingState} from '../../../processor';
 import {createBlock, createContractRow, createMockModuleLoader, processContractRow} from '../../test-helper';
 import {configProcessor} from './config';

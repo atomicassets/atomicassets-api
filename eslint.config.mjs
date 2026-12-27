@@ -4,6 +4,14 @@ import tseslint from 'typescript-eslint';
 import eslintConfigPrettier from 'eslint-config-prettier';
 import globals from 'globals';
 
+// Type checks skip test files, so lint reports a test written for the old runner.
+const oldTestLibraries = '^(mocha|chai|chai-as-promised)(/|$)';
+const fakeTimersMessage = 'Pass { toNotFake: ["nextTick", "queueMicrotask"] } or a toFake list without nextTick, or the test worker can hang.';
+// A node that says nothing to keep nextTick real. Options in a variable count
+// as saying nothing, so write them in the call.
+const withoutNextTick = ':not(:has(Property[key.name="toNotFake"] Literal[value="nextTick"])):not(:has(Property[key.name="toFake"]))';
+const oldTestLibrariesMessage = 'Tests run on Vitest. Import describe, it, expect and the hooks from "vitest".';
+
 export default tseslint.config(
     {
         ignores: [
@@ -55,6 +63,26 @@ export default tseslint.config(
             'no-debugger': 'error',
             'prefer-const': 'error',
             'no-var': 'error',
+            'no-restricted-imports': ['error', {
+                patterns: [{ regex: oldTestLibraries, message: oldTestLibrariesMessage }],
+            }],
+            'no-restricted-syntax': ['error', {
+                selector: `:matches(CallExpression[callee.name="require"], ImportExpression) > Literal[value=/${oldTestLibraries.replaceAll('/', '\\/')}/]`,
+                message: oldTestLibrariesMessage,
+            }, {
+                // Node delivers messages between Vitest and its worker through
+                // process.nextTick. A faked one drops them and the run hangs.
+                // Vitest's own vi.useFakeTimers leaves it real.
+                selector: `CallExpression:matches([callee.name="useFakeTimers"], [callee.property.name="useFakeTimers"]):not([callee.object.name="vi"])${withoutNextTick}`,
+                message: fakeTimersMessage,
+            }, {
+                // createSandbox({ useFakeTimers: true }) and its object form.
+                selector: `Property[key.name="useFakeTimers"]:not([value.value=false])${withoutNextTick}`,
+                message: fakeTimersMessage,
+            }, {
+                selector: 'Property[key.name="toFake"] Literal[value="nextTick"]',
+                message: fakeTimersMessage,
+            }],
         },
     },
     {

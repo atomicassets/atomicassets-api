@@ -1,4 +1,5 @@
-import {expect} from 'chai';
+import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {EventEmitter} from 'events';
 import express from 'express';
 import sinon from 'sinon';
@@ -22,7 +23,7 @@ describe('Large page queue config', () => {
     });
 
     it('applies its own active, queued and wait_ms values', async () => {
-        const clock = sinon.useFakeTimers();
+        const clock = sinon.useFakeTimers({ toNotFake: ['nextTick', 'queueMicrotask'] });
         try {
             const queue = createLargePageQueue({active: 1, queued: 1, wait_ms: 300})!;
             const slow = response();
@@ -73,7 +74,7 @@ describe('Large page queue config', () => {
 
 describe('Large response queue', () => {
     it('frees the slot of a slow reader after the wait limit and only once', async () => {
-        const clock = sinon.useFakeTimers();
+        const clock = sinon.useFakeTimers({ toNotFake: ['nextTick', 'queueMicrotask'] });
         try {
             const queue = new ResponseQueue({active: 1, queued: 2, wait_ms: 5000});
             const [slow, b, c] = Array.from({length: 3}, response);
@@ -164,7 +165,7 @@ describe('Large response queue', () => {
     });
 
     it('removes disconnected waiters and times out after five seconds', async () => {
-        const clock = sinon.useFakeTimers();
+        const clock = sinon.useFakeTimers({ toNotFake: ['nextTick', 'queueMicrotask'] });
         try {
             const queue = new ResponseQueue(limits);
             const a = response();

@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -114,6 +113,7 @@ describe('receiver logging', () => {
             receiver.processor = {
                 actionTraceNeeded: () => ({ process: true, deserialize }),
                 contractRowNeeded: () => ({ process: true, deserialize }),
+                isContractLog: () => false,
                 processActionTrace, processContractRow
             };
             receiver.modules = { checkTrace: () => true, checkDelta: () => true };

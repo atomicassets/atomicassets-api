@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import { Client } from 'pg';
 import { ABI, Serializer } from '@wharfkit/antelope';
@@ -183,21 +182,19 @@ const createLog = (overrides: any = {}): Trace => contractLog(SIMPLE, 'createlog
     author: USER, category: 'cards', owner: USER, idata: '{}', mdata: '{}', assetid: 100, requireclaim: false, ...overrides,
 });
 
-describe('ingested values (live database)', function () {
-    this.timeout(60_000);
-
+describe('ingested values (live database)', { timeout: 60_000 }, () => {
     let connection: ConnectionManager;
     let raw: Client;
     let oraclePairs: any[];
     let symbolPairs: any[];
 
-    before(async () => {
+    beforeAll(async () => {
         connection = new ConnectionManager({ ...connectionConfig, postgres: getTestPostgresConfig() });
         raw = new Client(getTestPostgresConfig());
         await raw.connect();
     });
 
-    after(async () => {
+    afterAll(async () => {
         await clear();
         await raw.end();
         await connection.redis.disconnect();

@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { describe, expect, it } from 'vitest';
 import sinon from 'sinon';
 import {ApiError} from '../error';
 import {HTTPServer} from '../server';

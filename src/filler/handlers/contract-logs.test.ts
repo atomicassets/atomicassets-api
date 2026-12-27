@@ -1,5 +1,4 @@
-import 'mocha';
-import { expect } from 'chai';
+import { describe, expect, it } from 'vitest';
 
 import { getHandlers } from '.';
 import { handlers as handlerClasses } from './loader';

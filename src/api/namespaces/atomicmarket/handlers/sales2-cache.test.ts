@@ -1,5 +1,4 @@
-import 'mocha';
-import {expect} from 'chai';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as sinon from 'sinon';
 import {getSalesCountV2Action} from './sales2';
 import {initListValidator} from '../../lists';
@@ -11,7 +10,7 @@ describe('sale count cache', () => {
     let sequence = 0;
 
     beforeEach(() => {
-        clock = sinon.useFakeTimers();
+        clock = sinon.useFakeTimers({ toNotFake: ['nextTick', 'queueMicrotask'] });
         initListValidator({fetchOne: sinon.stub()} as any);
     });
 

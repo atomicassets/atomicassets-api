@@ -715,17 +715,54 @@ database work. Its results do not measure indexing throughput.
 ```sh
 pnpm build         # compile TypeScript to ./build
 pnpm check-types   # type-only check (no emit)
-pnpm test          # run the unit test suite (mocha)
+pnpm test          # run the unit test suite (Vitest)
 pnpm lint          # ESLint
 pnpm dev:server    # rebuild + run server with --trace-warnings
 pnpm dev:filler    # rebuild + run filler with --trace-warnings
 ```
 
-Integration tests require a running Postgres and the connection config:
+Integration tests use only a dedicated local test database (Postgres 14+), plus
+a local Redis/Valkey instance. They never read operator connection configs.
+The Postgres user must be able to create databases. Set the connection, then run
+either command, in any order and as often as you like:
 
 ```sh
-pnpm test:e2e:ci
+export POSTGRES_TEST_HOST=127.0.0.1
+export POSTGRES_TEST_PORT=5432
+export POSTGRES_TEST_USER=root
+export POSTGRES_TEST_PASSWORD=testpassword
+export POSTGRES_TEST_DATABASE=test_atomicassets
+export REDIS_TEST_HOST=127.0.0.1
+export REDIS_TEST_PORT=6379
+export PGSSLMODE=disable
+pnpm test:integration:ci # initialize schema, then run integration tests
+pnpm test:e2e:ci         # initialize schema, then run unit + integration tests
 ```
+
+Initialization (`pnpm test:init-db`, the first step of each command above) drops
+and recreates the selected database, then applies all migrations. **Everything in
+that database is lost.** The host must be a loopback address and the database name
+must start with `test_` / `test-` or end in `_test` / `-test`. Remote hosts and
+operator config fallbacks are refused. A forwarded port also counts as loopback,
+so do not point these variables at a tunnel. Initialization fails while another
+session is connected to the database.
+
+`pnpm test:integration` runs against an already initialized test database and
+fails when prerequisites are missing. `pnpm test:watch` (also `dev:test:watch`)
+watches unit tests. `pnpm test:coverage` produces unit coverage in `coverage/`
+(text, HTML, LCOV and JSON); `pnpm test:coverage:ci` initializes the database and
+covers both projects. The e2e command remains the combined unit/integration suite;
+there is no separate chain-backed e2e suite.
+
+Vitest gives each test file its own process. Unit files run in parallel, so they
+must not share files, ports or other outside state. Integration files share one
+database and run one at a time. Keep transaction tests sequential: `txit` shares
+one PostgreSQL client and always rolls back after each test, including
+initialization or assertion failures.
+A fake Sinon clock must leave `nextTick` real, or the test worker can hang; lint
+checks options that are written in the call. Sinon remains for the existing spies/stubs. Production still builds as CommonJS
+with SWC; `@swc-node/register` also remains for `test:init-db`.
+
 
 ## Releases
 
