@@ -8,6 +8,7 @@ import ConnectionManager from '../../../../connections/manager';
 import {IServerConfig} from '../../../../types/config';
 import {HTTPServer} from '../../../server';
 import {AtomicAssetsContext, AtomicAssetsNamespace} from '../index';
+import {ResponseQueue} from '../../../response-queue';
 import {AssetApi} from './assets';
 
 function setup(counter = '3', enabled = true, assets = [{asset_id: '42'}]) {
@@ -37,7 +38,9 @@ describe('AtomicAssets listing count responses', () => {
             redis: {ioRedis: redis},
             chain: {name: 'test', rpc: {get_info: () => new Promise(() => {})}}
         } as unknown as ConnectionManager;
-        const server = new HTTPServer({cache_life: 2} as IServerConfig, connection);
+        const server = new HTTPServer({
+            cache_life: 2, large_asset_pages: {active: 2, queued: 8, wait_ms: 5000}
+        } as IServerConfig, connection);
         const rows = Array.from({length: 101}, (_, i) => ({asset_id: String(i + 1)}));
         const {ctx, query, formatter} = setup('0', true, rows);
         sinon.stub(server, 'query').callsFake(query);
@@ -46,7 +49,7 @@ describe('AtomicAssets listing count responses', () => {
         const docs = api.multipleAssetEndpoints(server.web.express);
         const request = supertest(server.web.express);
         const responses = Array.from({length: 10}, () => new EventEmitter() as express.Response);
-        const slots = responses.map(res => api['largePages'].acquire(res));
+        const slots = responses.map(res => server.largeAssetPages!.acquire(res));
         try {
             expect(docs.paths['/v1/assets'].get.responses['503'].headers['Retry-After'].schema.example).to.equal(1);
             const busy = await request.get('/v1/assets?limit=101').expect(503).expect('Retry-After', '1');
@@ -66,13 +69,46 @@ describe('AtomicAssets listing count responses', () => {
         }
     });
 
-    it('releases both response slots after errors', async () => {
+    it('serves concurrent large pages without a wait when the config sets no limit', async () => {
         const connection = {
             database: {createPool: () => ({})},
             redis: {ioRedis: {}},
             chain: {name: 'test', rpc: {get_info: () => new Promise(() => {})}}
         } as unknown as ConnectionManager;
         const server = new HTTPServer({} as IServerConfig, connection);
+        const rows = Array.from({length: 101}, (_, i) => ({asset_id: String(i + 1)}));
+        const {ctx, query, formatter} = setup('0', true, rows);
+        const total = 12;
+        let reads = 0;
+        let open!: () => void;
+        const allReading = new Promise<void>(resolve => { open = resolve; });
+        // Every metadata read stays pending until all twelve requests have reached it.
+        sinon.stub(server, 'query').callsFake(async (sql: string) => {
+            if (sql.includes('atomicassets_assets_master')) {
+                if (++reads === total) open();
+                await allReading;
+            }
+            return query(sql);
+        });
+        const api = new AssetApi({args: ctx.coreArgs} as AtomicAssetsNamespace,
+            server, 'Asset', 'atomicassets_assets_master', formatter);
+        api.multipleAssetEndpoints(server.web.express);
+        try {
+            const replies = await Promise.all(Array.from({length: total}, () =>
+                supertest(server.web.express).get('/v1/assets?limit=101')));
+            expect(replies.map(res => res.status)).to.deep.equal(Array(total).fill(200));
+        } finally {
+            server.socket.io.close();
+        }
+    });
+
+    it('releases both response slots after errors', async () => {
+        const connection = {
+            database: {createPool: () => ({})},
+            redis: {ioRedis: {}},
+            chain: {name: 'test', rpc: {get_info: () => new Promise(() => {})}}
+        } as unknown as ConnectionManager;
+        const server = new HTTPServer({large_asset_pages: {active: 2, queued: 0, wait_ms: 5000}} as IServerConfig, connection);
         const rows = Array.from({length: 101}, (_, i) => ({asset_id: String(i + 1)}));
         const {ctx, query, formatter} = setup('0', true, rows);
         query.onCall(1).rejects(new Error('Query read timeout'));
@@ -94,6 +130,7 @@ describe('AtomicAssets listing count responses', () => {
     it('skips hydration after disconnect during queue admission', async () => {
         const rows = Array.from({length: 101}, (_, i) => ({asset_id: String(i + 1)}));
         const {api, ctx, query} = setup('0', true, rows);
+        Object.assign(api.server, {largeAssetPages: new ResponseQueue({active: 2, queued: 8, wait_ms: 5000})});
         let closed = false;
         ctx.acquireResponse = async () => { closed = true; };
         ctx.isDisconnected = () => closed;

@@ -23,7 +23,7 @@ import swagger from 'swagger-ui-express';
 import {getOpenApiDescription, LogSchema} from './docs';
 import {resolveTrustProxy, respondApiError} from './utils';
 import {ActionHandler, ActionHandlerContext} from './actionhandler';
-import {QueueFullError} from './response-queue';
+import {createLargePageQueue, QueueFullError, ResponseQueue} from './response-queue';
 import {ApiNamespace} from './namespaces/interfaces';
 import {mergeRequestData} from './namespaces/utils';
 import {Send} from 'express-serve-static-core';
@@ -56,11 +56,15 @@ export class HTTPServer implements DB {
     // metrics for legacy scrape configs.
     readonly metricsCollector: MetricsCollectorHandler;
 
+    // Set only when the config limits large asset pages.
+    readonly largeAssetPages?: ResponseQueue;
+
     constructor(
         readonly config: IServerConfig,
         readonly connection: ConnectionManager,
         readonly httpMetrics?: HttpMetrics,
     ) {
+        this.largeAssetPages = createLargePageQueue(config.large_asset_pages);
         this.database = connection.database.createPool({
             query_timeout: config.max_query_time_ms || 10000,
             max: config.max_db_connections || 50,
@@ -211,7 +215,9 @@ class WebServer {
                     const charge = async (): Promise<void> => {
                         if (billed || billingKey === undefined) return;
                         billed = true;
-                        const extra = Math.ceil((Date.now() - requestTime) / 1000) - 1;
+                        // Time in the queue for a large page is not execution time.
+                        const executionTime = Date.now() - requestTime - (res.locals.queueWaitMs ?? 0);
+                        const extra = Math.ceil(executionTime / 1000) - 1;
                         for (let i = 0; i < extra; i++) {
                             await store.increment(billingKey);
                         }
@@ -259,7 +265,12 @@ class WebServer {
                     coreArgs: core.args,
                     isDisconnected: () => res.destroyed,
                     acquireResponse: async queue => {
-                        settle = await queue.acquire(res);
+                        const queuedAt = Date.now();
+                        try {
+                            settle = await queue.acquire(res);
+                        } finally {
+                            res.locals.queueWaitMs = Date.now() - queuedAt;
+                        }
                     },
                     cacheMissKey: res.locals?.cacheMissKey
                 };
@@ -288,9 +299,11 @@ class WebServer {
     private middleware(): void {
         this.express.use(express.json({limit: '10MB'}));
         this.express.use(express.urlencoded({extended: false, limit: '10MB'}));
-        const publicCors = cors({origin: true, allowedHeaders: '*'});
+        // Browsers hide Retry-After from cross-origin scripts unless it is exposed.
+        const exposedHeaders = ['Retry-After'];
+        const publicCors = cors({origin: true, allowedHeaders: '*', exposedHeaders});
         const restrictedCors = this.server.config.cors?.length
-            ? cors({origin: this.server.config.cors.map(d => new RegExp(d, 'i')), allowedHeaders: '*'})
+            ? cors({origin: this.server.config.cors.map(d => new RegExp(d, 'i')), allowedHeaders: '*', exposedHeaders})
             : publicCors;
 
         this.express.use((req, res, next) => {

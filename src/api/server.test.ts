@@ -7,6 +7,7 @@ import RedisStore from 'rate-limit-redis';
 import ConnectionManager from '../connections/manager';
 import {IServerConfig} from '../types/config';
 import {mergeRequestData} from './namespaces/utils';
+import {QueueFullError, ResponseQueue} from './response-queue';
 import {HTTPServer} from './server';
 
 describe('Disconnected request billing', () => {
@@ -45,6 +46,71 @@ describe('Disconnected request billing', () => {
             } finally {
                 clock.restore();
                 increment.restore();
+                server.socket.io.close();
+            }
+        });
+    }
+});
+
+describe('Large page queue in the server', () => {
+    function connect(): ConnectionManager {
+        return {
+            database: {createPool: () => ({})},
+            redis: {ioRedis: {call: async () => 'sha'}},
+            chain: {name: 'test', rpc: {get_info: () => new Promise(() => {})}},
+        } as unknown as ConnectionManager;
+    }
+
+    it('stops the start on an invalid config block', () => {
+        expect(() => new HTTPServer({large_asset_pages: {active: 0, queued: 8, wait_ms: 5000}} as IServerConfig, connect()))
+            .to.throw('Invalid large_asset_pages.active 0');
+    });
+
+    for (const {outcome, status, increments} of [
+        {outcome: 'admitted', status: 200, increments: 3},
+        {outcome: 'rejected', status: 503, increments: 1},
+    ]) {
+        it(`bills no queue time when a request is ${outcome}`, async () => {
+            const increment = sinon.stub(RedisStore.prototype, 'increment').resolves({
+                totalHits: 1, resetTime: new Date(Date.now() + 60000),
+            });
+            const server = new HTTPServer({
+                rate_limit: {interval: 60, requests: 240, bill_execution_time: true}
+            } as IServerConfig, connect());
+            const now = Date.now();
+            const clock = sinon.stub(Date, 'now').returns(now);
+            // The wait takes 5 seconds, and the handler then runs for 2.5 seconds.
+            const queue = {acquire: async () => {
+                clock.returns(now + 5000);
+                if (outcome === 'rejected') throw new QueueFullError();
+                return () => {};
+            }} as unknown as ResponseQueue;
+            try {
+                server.web.express.get('/queued', server.web.limiter, server.web.returnAsJSON(async (_, ctx) => {
+                    await ctx.acquireResponse!(queue);
+                    clock.returns(now + 7500);
+                    return [];
+                }, {args: {}} as never));
+                await supertest(server.web.express).get('/queued').expect(status);
+                expect(increment.callCount).to.equal(increments);
+            } finally {
+                clock.restore();
+                increment.restore();
+                server.socket.io.close();
+            }
+        });
+    }
+
+    for (const cors of [undefined, ['example\\.test$']]) {
+        it(`exposes Retry-After to browsers with ${cors ? 'a restricted' : 'the default'} CORS config`, async () => {
+            const server = new HTTPServer({cors} as IServerConfig, connect());
+            try {
+                server.web.express.get('/busy', server.web.returnAsJSON(async () => { throw new QueueFullError(); }, {args: {}} as never));
+                const res = await supertest(server.web.express).get('/busy').set('Origin', 'https://example.test').expect(503);
+                expect(res.headers['access-control-allow-origin']).to.equal('https://example.test');
+                expect(res.headers['access-control-expose-headers']).to.equal('Retry-After');
+                expect(res.headers['retry-after']).to.equal('1');
+            } finally {
                 server.socket.io.close();
             }
         });
