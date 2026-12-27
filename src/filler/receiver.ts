@@ -23,6 +23,8 @@ import { ContractHandler } from './handlers/interfaces';
 import ApiNotificationSender from './notifier';
 import Semaphore from '../utils/semaphore';
 import { ModuleLoader } from './modules';
+import { encodeDatabaseName, encodeRecordNames } from './utils';
+import { countSkippedRecord, SkippedRecordReason } from '../metrics/filler-records';
 
 type AbiCache = {
     abi: ABI,
@@ -36,7 +38,21 @@ type ContractDataEstimation = {
     block_num: number
 };
 
+const SKIP_WARNING_INTERVAL_MS = 60_000;
+
+function isAuthorizedByContract(act: EosioAction): boolean {
+    return !!act.authorization?.some(authorization => authorization.actor === act.account);
+}
+
+function listsAction(abi: ABI, action: string): boolean {
+    return abi.actions.some(row => String(row.name) === action);
+}
+
 export default class StateReceiver implements IShipConsumer {
+    // Time of the last warning per contract and reason. The counter has every
+    // skipped record, the log only a sample.
+    private readonly skipWarnings = new Map<string, number>();
+
     currentBlock = 0;
     headBlock = 0;
     lastIrreversibleBlock = 0;
@@ -377,7 +393,7 @@ export default class StateReceiver implements IShipConsumer {
                 await this.processor.executeHeadQueue(db);
 
                 if (
-                    db.inTransaction || isReversible ||
+                    db.hasWrites() || isReversible ||
                     this.processor.getState() === ProcessingState.HEAD ||
                     resp.this_block.block_num - this.lastBlockUpdate > 500
                 ) {
@@ -421,28 +437,35 @@ export default class StateReceiver implements IShipConsumer {
             return;
         }
 
+        if (processingInfo.process && this.isUnauthorizedLog(trace.act)) {
+            this.skipRecord('unauthorized_log', trace.act.account, {
+                name: trace.act.name, block_num: block.block_num, tx_id: tx.id
+            });
+
+            return;
+        }
+
         if (processingInfo.deserialize) {
             const abi = await this.fetchContractAbi(trace.act.account, block.block_num);
 
             if (trace.act.data.json && trace.act.data.block_num === abi.block_num) {
                 trace.act.data = trace.act.data.json;
             } else {
-                logger.info('Received trace from outdated ABI. Deserializing in sync mode.', {
-                    account: trace.act.account, name: trace.act.name
-                });
-
                 const contractAbi = await this.fetchContractAbiObj(trace.act.account, block.block_num);
 
-                // A contract can accept an action name that its ABI does not list. There is no
-                // type to decode it with, and a throw here would fail on the same block at every restart.
-                if (!contractAbi.actions.some((action) => String(action.name) === trace.act.name)) {
-                    logger.warn('Skipping trace of an action that is not in the contract ABI', {
-                        account: trace.act.account, name: trace.act.name,
-                        block_num: block.block_num, tx_id: tx.id, abi_block_num: abi.block_num
+                // There is no type to decode an unlisted action with. One the contract authorized
+                // can be a log whose loss would go unnoticed, so it is not skipped here.
+                if (!listsAction(contractAbi, trace.act.name) && !isAuthorizedByContract(trace.act)) {
+                    this.skipRecord('unlisted_action', trace.act.account, {
+                        name: trace.act.name, block_num: block.block_num, tx_id: tx.id, abi_block_num: abi.block_num
                     });
 
                     return;
                 }
+
+                logger.info('Received trace from outdated ABI. Deserializing in sync mode.', {
+                    account: trace.act.account, name: trace.act.name
+                });
 
                 const type = await this.getActionAbiType(trace.act.account, trace.act.name, block.block_num);
 
@@ -468,6 +491,8 @@ export default class StateReceiver implements IShipConsumer {
                 logger.debug('Trace for reader ' + this.config.name + ' received', {
                     contract: trace.act.account, action: trace.act.name, data: trace.act.data
                 });
+
+                encodeRecordNames(trace.act.data);
 
                 this.processor.processActionTrace(block, tx, trace);
             }
@@ -507,6 +532,14 @@ export default class StateReceiver implements IShipConsumer {
                     try {
                         delta.value = deserializeEosioType(type, delta.value.binary, contractAbi);
                     } catch (e) {
+                        if (processingInfo.skipUndecodable) {
+                            this.skipRecord('undecodable_row', delta.code, {
+                                table: delta.table, scope: delta.scope, primary_key: delta.primary_key, block_num: block.block_num
+                            });
+
+                            return;
+                        }
+
                         logger.error(
                             'Failed to deserialize contract row in sync mode ' +
                             delta.code + ':' + delta.table + ' (abi version: ' + abi.block_num + ')', e
@@ -521,6 +554,9 @@ export default class StateReceiver implements IShipConsumer {
                 contract: delta.code, table: delta.table, scope: delta.scope, value: delta.value
             });
 
+            encodeRecordNames(delta.value);
+            delta.scope = encodeDatabaseName(delta.scope);
+
             this.processor.processContractRow(block, delta);
         } else if (processingInfo.process) {
             logger.debug('Contract row for reader ' + this.config.name + ' received', {
@@ -532,6 +568,24 @@ export default class StateReceiver implements IShipConsumer {
 
             this.processor.processContractRow(block, delta);
         }
+    }
+
+    private isUnauthorizedLog(act: EosioAction): boolean {
+        return this.processor.isContractLog(act.account, act.name) && !isAuthorizedByContract(act);
+    }
+
+    private skipRecord(reason: SkippedRecordReason, contract: string, details: Record<string, unknown>): void {
+        countSkippedRecord(this.name, contract, reason);
+
+        const key = contract + ':' + reason;
+        const now = Date.now();
+
+        if (now - (this.skipWarnings.get(key) ?? 0) < SKIP_WARNING_INTERVAL_MS) {
+            return;
+        }
+
+        this.skipWarnings.set(key, now);
+        logger.warn('Skipping a record of ' + contract + ' (' + reason + ')', details);
     }
 
     private async handleAbiUpdate(block: ShipBlock, action: EosioAction): Promise<void> {
@@ -601,9 +655,18 @@ export default class StateReceiver implements IShipConsumer {
 
             const processingInfo = this.processor.actionTraceNeeded(act.account, act.name);
 
+            if (processingInfo.process && this.isUnauthorizedLog(act)) {
+                continue;
+            }
+
             if (processingInfo.deserialize && this.modules.checkRawTrace(blockNum, row.tx, row.trace)) {
                 try {
                     const abi = await this.fetchContractAbi(act.account, blockNum);
+
+                    if (abi.abi && !listsAction(abi.abi, act.name) && !isAuthorizedByContract(act)) {
+                        continue;
+                    }
+
                     const type = getActionAbiType(abi.json, act.account, act.name);
 
                     act.data = <any>{

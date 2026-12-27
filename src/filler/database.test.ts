@@ -479,6 +479,27 @@ const hasDatabase = !!process.env.POSTGRES_TEST_HOST || (() => {
         });
     });
 
+    describe('insert of more values than one statement takes', () => {
+        it('reports every stored row and leaves out the keys that exist', async () => {
+            const transaction = await contract.startTransaction();
+
+            await transaction.query('CREATE TEMP TABLE long_insert (id int PRIMARY KEY, note int) ON COMMIT DROP');
+            await transaction.insertDirect('long_insert', [{ id: 40_000, note: -1 }], ['id'], false);
+
+            const rows = Array.from({ length: 70_000 }, (_, id) => ({ id, note: id }));
+            const result = await transaction.insertDirect('long_insert', rows, ['id'], false, true, 'nothing');
+
+            expect(result.rowCount).to.equal(69_999);
+            expect(result.rows).to.have.length(69_999);
+            expect(result.rows[69_998]).to.deep.equal({ id: 69_999 });
+
+            const stored = await transaction.query('SELECT COUNT(*)::int AS total, SUM(note)::text AS sum FROM long_insert');
+            expect(stored.rows).to.deep.equal([{ total: 70_000, sum: String(35_000 * 69_999 - 40_000 - 1) }]);
+
+            await transaction.abort();
+        });
+    });
+
     describe('updateBatch catalog-driven column typing', () => {
         // The cast type for each column comes from the live catalog
         // (pg_attribute), not from guessing at the JS values. An all-null batch
@@ -509,6 +530,30 @@ const hasDatabase = !!process.env.POSTGRES_TEST_HOST || (() => {
             const check = await transaction.query('SELECT id, note FROM ub_catalog_nullable ORDER BY id');
             expect(check.rows[0].note).to.equal(null);
             expect(check.rows[1].note).to.equal(null);
+
+            await transaction.abort();
+        });
+
+        it('keeps the length limit of a text column', async () => {
+            const transaction = await contract.startTransaction();
+
+            await transaction.query('CREATE TEMP TABLE ub_length (id int PRIMARY KEY, note varchar(4)) ON COMMIT DROP');
+            await transaction.query('INSERT INTO ub_length (id, note) VALUES (1, \'a\'), (2, \'b\')');
+
+            await transaction.updateBatch('ub_length', ['id'], ['note'], [
+                { pkValues: { id: 1 }, setValues: { note: 'four' } },
+                { pkValues: { id: 2 }, setValues: { note: null } },
+            ]);
+            const stored = await transaction.query('SELECT id, note FROM ub_length ORDER BY id');
+            expect(stored.rows).to.deep.equal([{ id: 1, note: 'four' }, { id: 2, note: null }]);
+
+            let error: any;
+            try {
+                await transaction.updateBatch('ub_length', ['id'], ['note'], [{ pkValues: { id: 1 }, setValues: { note: 'fives' } }]);
+            } catch (e) {
+                error = e;
+            }
+            expect(error?.code).to.equal('22001');
 
             await transaction.abort();
         });

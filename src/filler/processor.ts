@@ -17,13 +17,16 @@ export type ForkListener = (db: ContractDBTransaction) => Promise<any>;
 export type ListenerOptions = {
     deserialize?: boolean,
     headOnly?: boolean,
-    irreversible_queue?: boolean
+    irreversible_queue?: boolean,
+    // Skip and count a row that does not decode with the ABI in force.
+    skipUndecodable?: boolean
 }
 
 const defaultListenerOptions = {
     deserialize: true,
     headOnly: false,
-    irreversible_queue: false
+    irreversible_queue: false,
+    skipUndecodable: false
 };
 
 export enum ProcessingState {
@@ -56,6 +59,7 @@ export default class DataProcessor {
     private readonly commitListeners: Array<{callback: CommitListener, priority: number}>;
     private readonly committedListeners: Array<{callback: CommittedListener, priority: number}>;
     private readonly forkListeners: Array<{callback: ForkListener, priority: number}>;
+    private readonly contractLogs: Array<{contract: string, actions: string[]}>;
 
     private state: ProcessingState;
 
@@ -70,6 +74,7 @@ export default class DataProcessor {
         this.priorityListeners = [];
         this.committedListeners = [];
         this.forkListeners = [];
+        this.contractLogs = [];
 
         this.state = initialState;
         this.liveQueue = [];
@@ -257,6 +262,29 @@ export default class DataProcessor {
         };
     }
 
+    /**
+     * Declares the actions a contract sends to itself to report what it did.
+     * Such an action is only a report when the contract itself authorized it,
+     * so register no action that a user calls.
+     */
+    registerContractLogs(contract: string, actions: string[]): () => void {
+        const element = {contract, actions};
+
+        this.contractLogs.push(element);
+
+        return (): void => {
+            const index = this.contractLogs.indexOf(element);
+
+            if (index >= 0) {
+                this.contractLogs.splice(index, 1);
+            }
+        };
+    }
+
+    isContractLog(contract: string, action: string): boolean {
+        return this.contractLogs.some(element => element.contract === contract && element.actions.includes(action));
+    }
+
     actionTraceNeeded(contract: string, action: string): { process: boolean, deserialize: boolean } {
         const listeners = this.traceListeners
             .filter(element => this.state === ProcessingState.HEAD || !element.options.headOnly)
@@ -268,14 +296,15 @@ export default class DataProcessor {
         };
     }
 
-    contractRowNeeded(contract: string, table: string): { process: boolean, deserialize: boolean } {
+    contractRowNeeded(contract: string, table: string): { process: boolean, deserialize: boolean, skipUndecodable: boolean } {
         const listeners = this.tableListeners
             .filter(element => this.state === ProcessingState.HEAD || !element.options.headOnly)
             .filter(element => matchFilter(contract, table, element.contract, element.table));
 
         return {
             process: listeners.length > 0,
-            deserialize: !!listeners.find(element => element.options.deserialize)
+            deserialize: !!listeners.find(element => element.options.deserialize),
+            skipUndecodable: listeners.length > 0 && listeners.every(element => element.options.skipUndecodable)
         };
     }
 

@@ -104,6 +104,7 @@ export default class AtomicDropsHandler extends ContractHandler {
     async register(processor: DataProcessor): Promise<() => any> {
         const destructors: Array<() => any> = [];
 
+        destructors.push(processor.registerContractLogs(this.args.atomicdropsx_account, ['lognewdrop']));
         destructors.push(dropsProcessor(this, processor));
         destructors.push(claimsProcessor(this, processor));
 

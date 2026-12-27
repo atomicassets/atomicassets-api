@@ -1,6 +1,7 @@
 import AtomicDropsHandler, { AtomicDropsUpdatePriority } from '../index';
 import DataProcessor from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
+import { encodeDatabaseJson } from '../../../utils';
 import { ShipBlock } from '../../../../types/ship';
 import { EosioActionTrace, EosioTransaction } from '../../../../types/eosio';
 import { eosioTimestampToDate } from '../../../../utils/eosio';
@@ -36,15 +37,15 @@ export function dropsProcessor(core: AtomicDropsHandler, processor: DataProcesso
                 drop_id: trace.act.data.drop_id,
                 assets_contract: core.args.atomicassets_account,
                 collection_name: trace.act.data.collection_name,
-                assets_to_mint: JSON.stringify(trace.act.data.assets_to_mint ?? []),
+                assets_to_mint: encodeDatabaseJson(trace.act.data.assets_to_mint ?? []),
                 listing_price: price.amount,
                 listing_symbol: price.symbol,
                 settlement_symbol: trace.act.data.settlement_symbol ?? null,
                 price_recipient: trace.act.data.price_recipient,
                 auth_required: trace.act.data.auth_required ?? false,
-                account_limit: trace.act.data.account_limit ?? 0,
+                account_limit: preventInt64Overflow(trace.act.data.account_limit ?? '0'),
                 account_limit_cooldown: trace.act.data.account_limit_cooldown ?? 0,
-                max_claimable: trace.act.data.max_claimable ?? 0,
+                max_claimable: preventInt64Overflow(trace.act.data.max_claimable ?? '0'),
                 start_time: trace.act.data.start_time ?? null,
                 end_time: trace.act.data.end_time ?? null,
                 display_data: trace.act.data.display_data ?? null,
@@ -98,14 +99,14 @@ export function dropsProcessor(core: AtomicDropsHandler, processor: DataProcesso
             // reader. Only touch `max_claimable` when the action actually provides
             // it: chains that DO include it still update, WAX keeps its drop's value.
             const updateData: Record<string, unknown> = {
-                account_limit: trace.act.data.account_limit,
+                account_limit: preventInt64Overflow(trace.act.data.account_limit),
                 account_limit_cooldown: trace.act.data.account_limit_cooldown,
                 updated_at_block: block.block_num,
                 updated_at_time: eosioTimestampToDate(block.timestamp).getTime(),
             };
 
             if (trace.act.data.max_claimable !== undefined && trace.act.data.max_claimable !== null) {
-                updateData.max_claimable = trace.act.data.max_claimable;
+                updateData.max_claimable = preventInt64Overflow(trace.act.data.max_claimable);
             }
 
             await db.update('atomicdropsx_drops', updateData, {

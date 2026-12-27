@@ -163,6 +163,7 @@ export default class SimpleAssetsHandler extends ContractHandler {
     async register(processor: DataProcessor): Promise<() => any> {
         const destructors: Array<() => any> = [];
 
+        destructors.push(processor.registerContractLogs(this.args.simpleassets_account, ['createlog', 'burnlog']));
         destructors.push(assetProcessor(this, processor));
         destructors.push(authorProcessor(this, processor));
         destructors.push(configProcessor(this, processor));

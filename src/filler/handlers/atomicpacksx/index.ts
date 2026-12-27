@@ -141,6 +141,7 @@ export default class AtomicPacksHandler extends ContractHandler {
     async register(processor: DataProcessor): Promise<() => any> {
         const destructors: Array<() => any> = [];
 
+        destructors.push(processor.registerContractLogs(this.args.atomicpacksx_account, ['lognewpack', 'lognewroll', 'logresult']));
         destructors.push(packsProcessor(this, processor));
         destructors.push(rollsProcessor(this, processor));
         destructors.push(claimsProcessor(this, processor));

@@ -1,6 +1,7 @@
 import AtomicAssetsHandler, { AtomicAssetsUpdatePriority } from '../index';
 import DataProcessor from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
+import { encodeDatabaseJson } from '../../../utils';
 import { EosioContractRow } from '../../../../types/eosio';
 import { ShipBlock } from '../../../../types/ship';
 import { eosioTimestampToDate } from '../../../../utils/eosio';
@@ -21,7 +22,7 @@ export function schemaProcessor(core: AtomicAssetsHandler, processor: DataProces
                 contract: contract,
                 collection_name: delta.scope,
                 schema_name: delta.value.schema_name,
-                format: delta.value.format.map(row => JSON.stringify(row)),
+                format: delta.value.format.map(row => encodeDatabaseJson(row)),
                 created_at_block: block.block_num,
                 created_at_time: eosioTimestampToDate(block.timestamp).getTime()
             }, ['contract', 'collection_name', 'schema_name'], ['created_at_block', 'created_at_time']);
@@ -37,7 +38,7 @@ export function schemaProcessor(core: AtomicAssetsHandler, processor: DataProces
             }
 
             await db.update('atomicassets_schemas', {
-                types: delta.value.format_type.map(row => JSON.stringify(row)),
+                types: delta.value.format_type.map(row => encodeDatabaseJson(row)),
             }, {
                 str: 'contract = $1 AND collection_name = $2 AND schema_name = $3',
                 values: [contract, delta.scope, delta.value.schema_name]

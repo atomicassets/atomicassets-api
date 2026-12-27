@@ -3,6 +3,7 @@ import { Pool, PoolClient } from 'pg';
 
 import { ContractHandler } from '../interfaces';
 import logger from '../../../utils/winston';
+import { encodeDatabaseName } from '../../utils';
 import { positiveIntEnv } from '../../../utils/env';
 import { ConfigTableRow } from './types/tables';
 import Filler  from '../../filler';
@@ -821,7 +822,7 @@ export default class AtomicMarketHandler extends ContractHandler {
                         pair.listing_symbol.split(',')[1],
                         pair.settlement_symbol.split(',')[1],
                         config.delphioracle_account,
-                        pair.delphi_pair_name,
+                        encodeDatabaseName(pair.delphi_pair_name),
                         pair.invert_delphi_pair
                     ]
                 );
@@ -893,6 +894,11 @@ export default class AtomicMarketHandler extends ContractHandler {
 
     async register(processor: DataProcessor, notifier: ApiNotificationSender): Promise<() => any> {
         const destructors: Array<() => any> = [];
+
+        destructors.push(processor.registerContractLogs(this.args.atomicmarket_account, [
+            'lognewsale', 'lognewauct', 'lognewbuyo', 'lognewtbuyo', 'logsalestart', 'logauctstart',
+            'logroyfound', 'logroytempl', 'logroyattr', 'logroydust'
+        ]));
 
         // Dedicated pool for long-running maintenance jobs (sales_filters, template_prices).
         // The main pool's 30s statement_timeout is too short and SET LOCAL is ineffective

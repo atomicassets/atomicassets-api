@@ -1,5 +1,6 @@
 import DataProcessor from '../../../processor';
 import { ContractDBTransaction } from '../../../database';
+import { encodeDatabaseName } from '../../../utils';
 import { EosioContractRow } from '../../../../types/eosio';
 import { ShipBlock } from '../../../../types/ship';
 import { ConfigTableRow } from '../types/tables';
@@ -106,6 +107,7 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 const settlementSymbol = pair.settlement_symbol.split(',')[1];
                 const key = listingSymbol + ':' + settlementSymbol;
                 nextPairKeys.add(key);
+                const pairName = encodeDatabaseName(pair.delphi_pair_name);
                 const storedPair = storedPairs.get(key);
 
                 if (typeof storedPair === 'undefined') {
@@ -114,17 +116,17 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                         listing_symbol: listingSymbol,
                         settlement_symbol: settlementSymbol,
                         delphi_contract: delta.value.delphioracle_account,
-                        delphi_pair_name: pair.delphi_pair_name,
+                        delphi_pair_name: pairName,
                         invert_delphi_pair: pair.invert_delphi_pair
                     }, ['market_contract', 'listing_symbol', 'settlement_symbol'], true, true, 'nothing');
                 } else if (
                     storedPair.delphi_contract !== delta.value.delphioracle_account ||
-                    storedPair.delphi_pair_name !== pair.delphi_pair_name ||
+                    storedPair.delphi_pair_name !== pairName ||
                     Boolean(storedPair.invert_delphi_pair) !== Boolean(pair.invert_delphi_pair)
                 ) {
                     await db.update('atomicmarket_symbol_pairs', {
                         delphi_contract: delta.value.delphioracle_account,
-                        delphi_pair_name: pair.delphi_pair_name,
+                        delphi_pair_name: pairName,
                         invert_delphi_pair: pair.invert_delphi_pair
                     }, {
                         str: 'market_contract = $1 AND listing_symbol = $2 AND settlement_symbol = $3',
