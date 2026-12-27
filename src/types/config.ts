@@ -23,6 +23,15 @@ export interface IConnectionsConfig {
     };
 }
 
+export interface ILargeAssetPagesConfig {
+    // pages served at the same time, at least 1
+    active: number;
+    // requests that may wait for a slot; 0 rejects at once
+    queued: number;
+    // longest wait for a slot, and longest hold of a slot after the handler ends, at least 1
+    wait_ms: number;
+}
+
 export interface IServerConfig {
     provider_name: string;
     provider_url: string;
@@ -46,6 +55,10 @@ export interface IServerConfig {
         requests: number,
         bill_execution_time?: boolean
     };
+
+    // Optional limit on concurrent /v1/assets pages above 100 rows, per process. Requests
+    // over the limit wait, then get a 503. Without the block nothing waits.
+    large_asset_pages?: ILargeAssetPagesConfig;
 
     // exact addresses or CIDR ranges; a listed client skips the rate limit and the response cache.
     // ip_whitelist matches req.ip, which follows trust_proxy and may come from a forwarded header;

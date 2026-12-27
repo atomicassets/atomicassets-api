@@ -7,6 +7,7 @@ import QueryBuilder from '../../../builder';
 import { buildDataConditions, buildGreylistFilter } from '../../atomicassets/utils';
 import {DB} from '../../../server';
 import {filterQueryArgs} from '../../validation';
+import { marketDissolvesBundles } from '../market-version';
 
 export async function getAllCollectionStatsAction(params: RequestValues, ctx: AtomicMarketContext): Promise<any> {
     const args = await filterQueryArgs(params, {
@@ -361,6 +362,7 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
     const live = 'atomicmarket_get_sale_state(sale.state, offer.state) = 1';
     // The sales filter stores a distinct t<id> token per template, including in bundles.
     // For global listing sorts, scan live listings once instead of probing every template.
+    // Test the two states directly: the planner cannot estimate the sale state function.
     const bulkColumns = countOnly ? 'token, count(*) AS listing_count'
         : 'DISTINCT ON (token) token, sale_id, count(*) OVER (PARTITION BY token) AS listing_count';
     const winners = options.bulk ? `(
@@ -370,7 +372,7 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
             FROM atomicmarket_sales_filters listing
             JOIN atomicmarket_sales sale ON ${saleKey}
             ${offerJoin}
-            WHERE ${listingFilter} AND sale.state = 1 AND ${live}
+            WHERE ${listingFilter} AND sale.state = 1 AND offer.state = 0
         ) expanded
         WHERE token LIKE 't%'
         ${countOnly ? 'GROUP BY token' : 'ORDER BY token, price ASC NULLS LAST, sale_id'}
@@ -628,6 +630,9 @@ export async function getTemplateDepthAction(params: RequestValues, ctx: AtomicM
     if (args.schema_name.length) template.equalMany('schema_name', args.schema_name);
     await buildGreylistFilter(params, template, {collectionName: 'collection_name'});
 
+    // A market that dissolves bundles cancels such a listing on purchase, so nobody can fill it.
+    const bundleFilter = await marketDissolvesBundles(ctx.db, atomicmarket_account) ? 'AND listing.asset_count <= 1' : '';
+
     // The index can lag the oracle. Reprice matching sales using the indexer's
     // conversion function without loading the full sales view for every order.
     const {rows} = await ctx.db.query<DepthLevel & {side: 'bids' | 'asks', level_count: string}>(`
@@ -645,13 +650,20 @@ export async function getTemplateDepthAction(params: RequestValues, ctx: AtomicM
             FROM atomicmarket_sales_filters listing
             JOIN atomicmarket_sales sale ON sale.market_contract = listing.market_contract AND sale.sale_id = listing.sale_id
             JOIN atomicassets_offers offer ON offer.contract = sale.assets_contract AND offer.offer_id = sale.offer_id
-            LEFT JOIN atomicmarket_symbol_pairs pair ON pair.market_contract = sale.market_contract
+            -- Only a positive median converts a price. The conversion divides by it for direct pairs.
+            LEFT JOIN (
+                atomicmarket_symbol_pairs pair
+                JOIN delphioracle_pairs oracle ON oracle.contract = pair.delphi_contract
+                    AND oracle.delphi_pair_name = pair.delphi_pair_name AND oracle.median > 0
+            ) ON pair.market_contract = sale.market_contract
                 AND pair.listing_symbol = sale.listing_symbol AND pair.settlement_symbol = sale.settlement_symbol
-            LEFT JOIN delphioracle_pairs oracle ON oracle.contract = pair.delphi_contract AND oracle.delphi_pair_name = pair.delphi_pair_name
             WHERE EXISTS (SELECT FROM target) AND listing.filter && ARRAY['t' || $4::text]
                 AND listing.assets_contract = $1 AND listing.market_contract = $2
                 AND listing.settlement_symbol = $3 AND listing.sale_state = 1
                 AND atomicmarket_get_sale_state(sale.state, offer.state) = 1
+                -- Without a conversion the amount is in the listing currency, and the sale cannot settle.
+                AND (sale.listing_symbol = sale.settlement_symbol OR oracle.median IS NOT NULL)
+                ${bundleFilter}
             GROUP BY 2
         ), depth AS (
             SELECT *, sum(count) OVER book AS cumulative_count, row_number() OVER book AS position,

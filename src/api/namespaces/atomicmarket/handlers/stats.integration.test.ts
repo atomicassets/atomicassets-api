@@ -5,6 +5,7 @@ import {TemplateBuyofferState} from '../../../../filler/handlers/atomicmarket';
 import {rejects} from 'node:assert/strict';
 import {getSalesV2Action} from './sales2';
 import {SaleApiState} from '../index';
+import {clearMarketVersionCache} from '../market-version';
 import {expect} from 'chai';
 import {OfferState} from '../../../../filler/handlers/atomicassets';
 
@@ -83,6 +84,87 @@ describe('AtomicMarket Stats API', () => {
                 expect(sampled[side].levels).to.deep.equal([0, 35, 70, 104].map(i => all[side].levels[i]));
             }
             expect(sampled.spread).to.equal('1');
+        });
+
+        for (const {version, prices} of [
+            {version: '1.3.6', prices: ['5', '10']},
+            {version: '2.0.0', prices: ['10']}
+        ]) {
+            txit(`${prices.length > 1 ? 'counts' : 'leaves out'} bundles on market version ${version}`, async () => {
+                await client.createContractReader();
+                await client.query(`
+                    INSERT INTO atomicmarket_config (market_contract, assets_contract, delphi_contract, version,
+                        maker_market_fee, taker_market_fee, minimum_auction_duration, maximum_auction_duration,
+                        minimum_bid_increase, auction_reset_duration)
+                    VALUES ('amtest', 'aatest', 'dotest', $1, 0.01, 0.01, 3600, 2592000, 0.1, 120)
+                `, [version]);
+                clearMarketVersionCache();
+                try {
+                    const {template_id, collection_name} = await client.createTemplate();
+                    const bundle = await client.createFullSale({collection_name, listing_price: 5}, {template_id});
+                    const extra = await client.createAsset({collection_name});
+                    await client.createOfferAsset({offer_id: bundle.offer_id, asset_id: extra.asset_id, index: 2});
+                    await client.createFullSale({collection_name, listing_price: 10}, {template_id});
+                    await client.createTemplateBuyOffer({template_id, collection_name, state: TemplateBuyofferState.LISTED, price: 7});
+                    await client.refreshSalesFilters();
+
+                    const depth = await getTemplateDepthAction({symbol: 'TEST'}, getTestContext(client, {template_id}));
+                    expect(depth.asks.levels.map(level => level.price)).to.deep.equal(prices);
+                    expect(depth.asks).to.include({total: String(prices.length), level_count: String(prices.length)});
+                    expect(depth.spread).to.equal(String(Number(prices[0]) - 7));
+                } finally {
+                    // The rollback removes the version, and other tests expect none.
+                    clearMarketVersionCache();
+                }
+            });
+        }
+
+        describe('asks listed in another currency', () => {
+            async function seedBook(invert: boolean): Promise<() => ReturnType<typeof getTemplateDepthAction>> {
+                await client.createContractReader();
+                await client.createToken({token_symbol: 'WAX'});
+                await client.query(`
+                    INSERT INTO delphioracle_pairs (contract, delphi_pair_name, median, median_precision,
+                        base_symbol, base_precision, quote_symbol, quote_precision, updated_at_block, updated_at_time)
+                    VALUES ('dotest', 'usdwax', 4, 0, 'USD', 8, 'WAX', 8, 1, 1)
+                `);
+                await client.query(`
+                    INSERT INTO atomicmarket_symbol_pairs (market_contract, listing_symbol, settlement_symbol,
+                        delphi_contract, delphi_pair_name, invert_delphi_pair)
+                    VALUES ('amtest', 'USD', 'WAX', 'dotest', 'usdwax', $1)
+                `, [invert]);
+                const {template_id, collection_name} = await client.createTemplate();
+                const sale = {collection_name, settlement_symbol: 'WAX'};
+                await client.createFullSale({...sale, listing_symbol: 'USD', listing_price: 40}, {template_id});
+                await client.createFullSale({...sale, listing_symbol: 'WAX', listing_price: 1000}, {template_id});
+                await client.createTemplateBuyOffer({template_id, collection_name, token_symbol: 'WAX',
+                    state: TemplateBuyofferState.LISTED, price: 100});
+                await client.refreshSalesFilters();
+                return () => getTemplateDepthAction({symbol: 'WAX'}, getTestContext(client, {template_id}));
+            }
+
+            for (const {invert, converted} of [{invert: true, converted: '160'}, {invert: false, converted: '10'}]) {
+                for (const {name, sql} of [
+                    {name: 'the pair is missing', sql: 'DELETE FROM atomicmarket_symbol_pairs'},
+                    {name: 'the median is missing', sql: 'UPDATE delphioracle_pairs SET median = NULL'},
+                    {name: 'the median is zero', sql: 'UPDATE delphioracle_pairs SET median = 0'},
+                    {name: 'the median is negative', sql: 'UPDATE delphioracle_pairs SET median = -4'}
+                ]) {
+                    txit(`leaves them out when ${name} (${invert ? 'inverted' : 'direct'} pair)`, async () => {
+                        const depth = await seedBook(invert);
+                        const before = await depth();
+                        expect(before.asks.total).to.equal('2');
+                        expect(before.asks.levels[0].price).to.equal(converted);
+
+                        await client.query(sql);
+                        const after = await depth();
+                        expect(after.asks).to.deep.equal({total: '1', level_count: '1',
+                            levels: [{price: '1000', count: '1', cumulative_count: '1'}]});
+                        expect(after.bids).to.deep.equal(before.bids);
+                        expect(after.spread).to.equal('900');
+                    });
+                }
+            }
         });
 
         txit('rejects invalid template IDs, unknown or missing symbols and out-of-range limits', async () => {
@@ -420,6 +502,64 @@ describe('AtomicMarket Stats API', () => {
             expect(page.results[0].lowest_listing_price).to.deep.equal(sales[0].price);
             expect((await getTemplateStatsAction({...filters, max_price: '0.00000011'}, ctx)).results).to.be.empty;
             expect((await getTemplateStatsAction({...filters, min_price: 0.00000012}, ctx)).results).to.have.length(1);
+        });
+
+        txit('lets the planner estimate the live listings of a broad listing search', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'TOKEN1'});
+            const {template_id, collection_name} = await client.createTemplate();
+            const listed = 2000;
+            // A tenth of the listings has an offer that is no longer valid, and one offer is missing.
+            await client.query(`
+                INSERT INTO atomicassets_offers (contract, offer_id, sender, recipient, memo, state,
+                    updated_at_time, updated_at_block, created_at_time, created_at_block)
+                SELECT 'aatest', id, 'seller', 'amtest', 'sale', CASE WHEN id % 10 = 0 THEN $2::smallint ELSE $3::smallint END, 1, 1, 1, 1
+                FROM generate_series(2, $1::int) id
+            `, [listed, OfferState.INVALID, OfferState.PENDING]);
+            await client.query(`
+                INSERT INTO atomicmarket_sales (market_contract, sale_id, seller, listing_price, listing_symbol, settlement_symbol,
+                    assets_contract, offer_id, maker_marketplace, collection_name, collection_fee, state,
+                    updated_at_time, updated_at_block, created_at_time, created_at_block)
+                SELECT 'amtest', id, 'seller', id, 'TOKEN1', 'TOKEN1', 'aatest', id, '', $3, 0, $2, 1, 1, 1, 1
+                FROM generate_series(1, $1::int) id
+            `, [listed, SaleApiState.LISTED, collection_name]);
+            await client.query(`
+                INSERT INTO atomicmarket_sales_filters (market_contract, assets_contract, sale_id, offer_id, price, asset_count,
+                    settlement_symbol, sale_state, filter, created_at_block, updated_at_time, created_at_time)
+                SELECT 'amtest', 'aatest', id, id, id, 1, 'TOKEN1', $2, ARRAY['t' || $3::text], 1, 1, 1
+                FROM generate_series(1, $1::int) id
+            `, [listed, SaleApiState.LISTED, template_id]);
+            await client.query('ANALYZE atomicassets_offers, atomicmarket_sales, atomicmarket_sales_filters');
+
+            const estimates: number[] = [];
+            const db = {
+                fetchOne: client.fetchOne.bind(client),
+                query: async (text: string, values?: any[]): Promise<any> => {
+                    if (text.includes('unnest(listing.filter)')) {
+                        const plan = await client.query('EXPLAIN (FORMAT JSON) ' + text, values);
+                        const nodes = [plan.rows[0]['QUERY PLAN'][0].Plan];
+                        for (const node of nodes) {
+                            // The node that expands the filter tokens reads every live listing.
+                            if (node['Node Type'] === 'ProjectSet') estimates.push(node.Plans[0]['Plan Rows']);
+                            nodes.push(...(node.Plans || []));
+                        }
+                    }
+                    return client.query(text, values);
+                }
+            };
+            const live = 1799;
+            for (const params of [
+                {min_listing_count: '1'},
+                {sort: 'price', order: 'asc', hide_unlisted_templates: 'true'},
+                {include_listings: 'true', hide_unlisted_templates: 'true'}
+            ]) {
+                const {results} = await getTemplateStatsAction({symbol: 'TOKEN1', include_listings: 'true', ...params}, getTestContext(db));
+                expect(results).to.have.length(1);
+                expect(results[0].listing_count).to.equal(String(live));
+                expect(results[0].lowest_listing_price.amount).to.equal('2');
+            }
+            expect(estimates).to.have.length(3);
+            for (const rows of estimates) expect(rows).to.be.within(live / 2, live * 2);
         });
 
         txit('keeps listing eligibility and the summary in one snapshot when a sale closes', async () => {

@@ -26,11 +26,9 @@ import ApiNotificationReceiver from '../../../notification';
 import { NotificationData } from '../../../../filler/notifier';
 import { getAssetLogsAction, getAssetsCountAction, getAssetStatsAction, getRawAssetsAction } from '../handlers/assets';
 import { ApiError } from '../../../error';
-import { ResponseQueue } from '../../../response-queue';
 import { filterQueryArgs } from '../../validation';
 
 export class AssetApi {
-    private readonly largePages = new ResponseQueue();
     private readonly pending = new Map<string, {
         rows: Promise<any[]>, followers: number, reply: {body?: Buffer}
     }>();
@@ -50,8 +48,9 @@ export class AssetApi {
             return assetIDs;
         }
 
-        if (assetIDs.length > 100 && ctx.acquireResponse) {
-            await ctx.acquireResponse(this.largePages);
+        const queue = this.server.largeAssetPages;
+        if (queue && assetIDs.length > 100 && ctx.acquireResponse) {
+            await ctx.acquireResponse(queue);
             if (ctx.isDisconnected?.()) return;
         }
 
@@ -91,7 +90,8 @@ export class AssetApi {
         const responses = getOpenAPI3Responses([200, 500], {type: 'array', items: {'$ref': '#/components/schemas/' + this.schema}});
         responses['503'] = {
             ...responses['500'],
-            description: 'The queue for large asset pages is full or the wait expired.',
+            description: 'Only on servers that limit concurrent large pages (large_asset_pages): a page of more than 100 assets ' +
+                'found the queue full or waited too long. Retry after the given delay or request 100 assets or fewer.',
             headers: {'Retry-After': {description: 'Seconds before retrying.', schema: {type: 'integer', example: 1}}}
         };
 

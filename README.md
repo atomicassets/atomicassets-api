@@ -307,6 +307,34 @@ rather than a complete reference: `IReaderConfig` and its siblings in
 `src/types/config.ts` carry keys the example files leave out, among them
 `ship_max_blocks_queue`, `delete_data` and `list_polls`.
 
+### Large asset pages
+
+`server.config.json` accepts an optional `large_asset_pages` block that limits
+how many `/v1/assets` pages of more than 100 assets one API process serves at a
+time. Without the block there is no limit and no request waits. All three keys
+are required, and an invalid value stops the server at startup:
+
+```json
+"large_asset_pages": {
+  "active": 2,
+  "queued": 8,
+  "wait_ms": 5000
+}
+```
+
+- `active`: pages served at the same time, at least 1.
+- `queued`: requests that may wait for a slot. 0 turns away every request over
+  `active` at once.
+- `wait_ms`: the longest wait for a slot, from 1 to 2147483647 milliseconds. It
+  also limits how long a client that reads slowly holds a slot after the server
+  has produced the response. The download continues without the slot, so memory
+  use can exceed `active` pages while such clients read.
+
+A request that finds the queue full, or waits longer than `wait_ms`, gets HTTP
+503 with `Retry-After: 1`. Clients in `ip_whitelist` and `peer_whitelist` are
+not exempt. Cached responses, counts and pages of 100 assets or fewer never
+wait. With `bill_execution_time`, the time in the queue is not billed.
+
 ### Asset counts
 
 The `atomicassets` and `atomicmarket` namespaces accept an optional boolean
