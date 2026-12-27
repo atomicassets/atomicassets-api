@@ -255,9 +255,10 @@ pm2 logs                       # follow both processes
 
 Override `CONFIG_DIR`, `NODE_ENV`, `FILLER_MAX_MEMORY`, or `SERVER_MAX_MEMORY` by
 exporting them before `pm2 start`. `NODE_ENV` defaults to `production`, which
-selects JSON logs and keeps stack traces out of HTTP error responses. A process
-that already runs takes a changed value only from
-`pm2 restart ecosystem.config.cjs --update-env`.
+selects JSON logs and keeps stack traces out of HTTP error responses. For a
+process that already runs, restart from the file:
+`pm2 restart ecosystem.config.cjs --update-env`. `pm2 restart all` keeps the
+values from the earlier start.
 
 **systemd.** One unit per process. Build once (`pnpm build`), then create
 `/etc/systemd/system/atomicassets-filler.service`:
@@ -314,9 +315,10 @@ rather than a complete reference: `IReaderConfig` and its siblings in
 ### Large asset pages
 
 `server.config.json` accepts an optional `large_asset_pages` block that limits
-how many `/v1/assets` pages of more than 100 assets one API process serves at a
-time. Without the block there is no limit and no request waits. All three keys
-are required, and an invalid value stops the server at startup:
+how many `/atomicassets/v1/assets` pages of more than 100 assets one API process
+serves at a time. It does not limit `/atomicmarket/v1/assets`. Without the block
+there is no limit and no request waits. All three keys are required, and an
+invalid value stops the server at startup:
 
 ```json
 "large_asset_pages": {

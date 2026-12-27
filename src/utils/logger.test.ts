@@ -1,7 +1,7 @@
 import 'mocha';
 import { expect } from 'chai';
 import * as sinon from 'sinon';
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -68,6 +68,33 @@ describe('Pino logger', () => {
         expect(record.metadata.buffer.data).to.deep.equal([1]);
         expect(record.metadata.count).to.equal(2);
         expect(metadata.self).to.equal(metadata);
+    });
+
+    it('logs the message and the stack when a value cannot be serialized', () => {
+        const { logger, records, errors } = capture();
+        const frozen = Object.freeze(new Error('frozen failure'));
+        const hostile = new Error('hidden');
+        Object.defineProperty(hostile, 'message', { get: () => { throw new Error('getter failed'); } });
+        const calls = [
+            () => logger.error('query failed', frozen, { get value() { throw new Error('getter failed'); } }),
+            () => logger.error(frozen),
+            () => logger.error('text only', { get value() { throw new Error('getter failed'); } }),
+            () => logger.error(hostile),
+        ];
+        for (const call of calls) expect(call).not.to.throw();
+
+        const [withError, frozenOnly, textOnly, unreadable, ...rest] = records();
+        expect(withError.msg).to.equal('query failed');
+        expect(withError.err.message).to.equal('frozen failure');
+        expect(withError.err.stack).to.contain('frozen failure');
+        expect(withError.log_failure).to.be.a('string');
+        expect(frozenOnly.msg).to.equal('frozen failure');
+        expect(frozenOnly.err.stack).to.contain('frozen failure');
+        expect(textOnly.msg).to.equal('text only');
+        expect(textOnly.log_failure).to.contain('getter failed');
+        expect(unreadable.level).to.equal('error');
+        expect(rest).to.deep.equal([]);
+        expect(errors).to.have.length(4);
     });
 
     it('caps production output at info and writes only errors to the error sink', () => {
@@ -229,6 +256,45 @@ describe('Pino logger', () => {
             expect(errors[1].err.message).to.equal('original failure');
             const stored = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
             expect(stored.map(record => record.msg)).to.deep.equal(['before', 'after']);
+        });
+
+        it('opens the path again after a failed write', () => {
+            const file = join(directory, 'error.log');
+            const { logger } = withFile(file);
+            logger.error('before');
+            renameSync(file, file + '.1');
+            const write = sinon.stub(fs, 'writeSync').throws(Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' }));
+            const close = sinon.spy(fs, 'closeSync');
+            logger.error('during');
+            write.restore();
+            expect(close.callCount).to.equal(1);
+            close.restore();
+            logger.error('after');
+            expect(JSON.parse(readFileSync(file + '.1', 'utf8')).msg).to.equal('before');
+            expect(JSON.parse(readFileSync(file, 'utf8')).msg).to.equal('after');
+        });
+
+        it('starts a new line in a file that an earlier process left mid-line', () => {
+            const file = join(directory, 'error.log');
+            writeFileSync(file, '{"msg":"cut');
+            withFile(file).logger.error('first');
+            withFile(file).logger.error('second');
+            const [cut, ...lines] = readFileSync(file, 'utf8').trim().split('\n');
+            expect(cut).to.equal('{"msg":"cut');
+            expect(lines.map(line => JSON.parse(line).msg)).to.deep.equal(['first', 'second']);
+        });
+
+        it('does not wait for a reader when the path is a pipe', function () {
+            const file = join(directory, 'error.log');
+            if (spawnSync('mkfifo', [file]).status !== 0) this.skip();
+            // A child process, since a blocked open would also block the test runner.
+            const script = `const { createLogger } = require(${JSON.stringify(resolve(__dirname, 'logger.ts'))});
+                createLogger({ production: true, errorFile: ${JSON.stringify(file)} }).error('kept');`;
+            const child = spawnSync(process.execPath, ['--require', require.resolve('@swc-node/register'), '-e', script], {
+                cwd: directory, encoding: 'utf8', timeout: 20_000, env: { ...process.env, NODE_ENV: 'production', LOG_LEVEL: 'info' }
+            });
+            expect(child.status, child.stderr).to.equal(0);
+            expect(child.stdout).to.contain('Cannot write').and.contain('kept');
         });
 
         it('completes short writes and keeps a record cut off by a full disk on its own line', () => {

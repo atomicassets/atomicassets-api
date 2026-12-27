@@ -55,14 +55,28 @@ function bestEffortFile(path: string, onFirstFailure: (error: unknown) => void):
     let endsMidLine = false;
     let warned = false;
 
-    const attempt = (action: () => void): void => {
+    // Without O_NONBLOCK a pipe that nobody reads stops the process here.
+    const open = (): number => {
+        fs.mkdirSync(dirname(file), { recursive: true });
+        const { O_WRONLY, O_APPEND, O_CREAT, O_NONBLOCK = 0 } = fs.constants;
+        const opened = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK, 0o666);
+        endsMidLine = lacksFinalNewline(file, opened);
+
+        return opened;
+    };
+
+    const attempt = (action: (fd: number) => void): void => {
         try {
-            if (fd === undefined) {
-                fs.mkdirSync(dirname(file), { recursive: true });
-                fd = fs.openSync(file, 'a');
-            }
-            action();
+            fd ??= open();
+            action(fd);
         } catch (error) {
+            // The next record opens the path again: the file can be back after a
+            // rotation or a remount while the old descriptor keeps failing.
+            if (fd !== undefined) {
+                const failed = fd;
+                fd = undefined;
+                try { fs.closeSync(failed); } catch { /* the descriptor is gone either way */ }
+            }
             if (warned) return;
             warned = true;
             onFirstFailure(error);
@@ -74,15 +88,42 @@ function bestEffortFile(path: string, onFirstFailure: (error: unknown) => void):
 
     return {
         // Every record tries again, so the file resumes once the cause is gone.
-        write: line => attempt(() => {
+        write: line => attempt(opened => {
             const data = Buffer.from(endsMidLine ? '\n' + line : line);
             let offset = 0;
             while (offset < data.length) {
-                offset += fs.writeSync(fd, data, offset);
-                endsMidLine = data[offset - 1] !== 0x0a;
+                offset += fs.writeSync(opened, data, offset);
             }
+            endsMidLine = false;
         })
     };
+}
+
+// A record that a full disk or a killed process cut off has no newline.
+function lacksFinalNewline(file: string, fd: number): boolean {
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile() || stats.size === 0) return false;
+    let reader: number | undefined;
+    try {
+        reader = fs.openSync(file, 'r');
+        const last = Buffer.alloc(1);
+        return fs.readSync(reader, last, 0, 1, stats.size - 1) === 1 && last[0] !== 0x0a;
+    } catch {
+        // A file that can only be appended to: a blank line is the lesser harm.
+        return true;
+    } finally {
+        if (reader !== undefined) fs.closeSync(reader);
+    }
+}
+
+// Reads a value of an object that may throw, as a frozen Error or a getter can.
+function readText(read: () => unknown): string | undefined {
+    try {
+        const value = read();
+        return value === undefined ? undefined : String(value);
+    } catch {
+        return undefined;
+    }
 }
 
 export function createLogger(options: {
@@ -127,14 +168,24 @@ export function createLogger(options: {
 
     const write = (level: Level, first: unknown, metadata: unknown[]): void => {
         if (!base.isLevelEnabled(level)) return;
-        const message = typeof first === 'string' ? first : first instanceof Error ? first.message : 'Log event';
-        const data = typeof first === 'string' || first instanceof Error ? metadata : [first, ...metadata];
-        const error = first instanceof Error ? first : metadata.find(value => value instanceof Error);
-        // Nest external metadata to prevent collisions with msg/level/time.
-        base[level]({
-            ...(error ? { err: error } : {}),
-            ...(data.length ? { metadata: data.length === 1 ? data[0] : data } : {})
-        }, message);
+        const error = first instanceof Error ? first : metadata.find(value => value instanceof Error) as Error | undefined;
+        try {
+            const message = typeof first === 'string' ? first : first instanceof Error ? first.message : 'Log event';
+            const data = typeof first === 'string' || first instanceof Error ? metadata : [first, ...metadata];
+            // Nest external metadata to prevent collisions with msg/level/time.
+            base[level]({
+                ...(error ? { err: error } : {}),
+                ...(data.length ? { metadata: data.length === 1 ? data[0] : data } : {})
+            }, message);
+        } catch (failure) {
+            // Callers log inside catch blocks, so a value that cannot be written
+            // must not replace the error they handle.
+            const text = typeof first === 'string' ? first : readText(() => error?.message);
+            base[level]({
+                ...(error ? { err: { message: readText(() => error.message), stack: readText(() => error.stack) } } : {}),
+                log_failure: readText(() => failure)
+            }, text ?? 'Log event');
+        }
     };
 
     return {
