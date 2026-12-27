@@ -389,6 +389,31 @@ describe('ingested values (live database)', { timeout: 60_000 }, () => {
                 });
             }
 
+            it('compares with the current ABI of a contract without a recorded one (' + mode + ')', async () => {
+                const receiver = await start(mode);
+                await raw.query('DELETE FROM contract_abis WHERE account = $1', [MARKET]);
+                sinon.stub(connection.chain.rpc as any, 'get_abi').resolves({ account_name: MARKET, abi: ABIS[MARKET] });
+                const unlisted = (): Trace => ({ account: MARKET, name: 'regroyrecv', data: new Uint8Array([1, 2]), authorization: [{ actor: USER, permission: 'active' }] });
+
+                await send(receiver, [unlisted(), contractLog(MARKET, 'lognewsale', saleData)], []);
+                await expectCheckpoint(receiver, BLOCK);
+
+                receiver.collectedBlocks = mode === 'head' ? 0 : 24;
+                await send(receiver, [unlisted()], [], BLOCK + 1);
+                expect(receiver.queueStopped).to.equal(false);
+                expect(receiver.currentBlock).to.equal(BLOCK + 1);
+                expect((await raw.query(sales)).rows).to.deep.equal([{ seller: USER }]);
+            });
+
+            it('leaves no action out on the ground of a later recorded ABI (' + mode + ')', async () => {
+                const receiver = await start(mode);
+                await raw.query('UPDATE contract_abis SET block_num = $2 WHERE account = $1', [MARKET, BLOCK + 10]);
+
+                await send(receiver, [{ account: MARKET, name: 'regroyrecv', data: new Uint8Array([1, 2]), authorization: [{ actor: USER, permission: 'active' }] }], []);
+
+                await expectNotCommitted(receiver);
+            });
+
             it('does not leave out a trace with the authorization of the contract (' + mode + ')', async () => {
                 const withoutSale = ABI.from(JSON.parse(JSON.stringify(ABIS[MARKET])));
                 withoutSale.actions = withoutSale.actions.filter(action => String(action.name) !== 'lognewsale');

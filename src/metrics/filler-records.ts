@@ -4,7 +4,7 @@ import { Counter, register } from 'prom-client';
 // Registered on the default registry for the reason given in filler-publish.ts:
 // the reader runs in a forked worker, and only that registry reaches a scrape.
 
-export type SkippedRecordReason = 'unlisted_action' | 'unauthorized_log' | 'undecodable_row';
+export type SkippedRecordReason = 'unlisted_action' | 'unlisted_action_current_abi' | 'unauthorized_log' | 'undecodable_row';
 
 export const recordsSkipped = new Counter({
     name: 'eos_contract_api_filler_records_skipped_total',

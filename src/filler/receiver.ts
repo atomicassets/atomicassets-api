@@ -29,7 +29,9 @@ import { countSkippedRecord, SkippedRecordReason } from '../metrics/filler-recor
 type AbiCache = {
     abi: ABI,
     block_num: number,
-    json: any
+    json: any,
+    // Set for the ABI the node returned because the contract has no recorded one.
+    current?: true
 };
 
 type ContractDataEstimation = {
@@ -455,11 +457,13 @@ export default class StateReceiver implements IShipConsumer {
 
                 // There is no type to decode an unlisted action with. One the contract authorized
                 // can be a log whose loss would go unnoticed, so it is not skipped here. Neither
-                // is one under a fallback ABI (block -1), which is not the ABI of this block.
+                // is one under a later recorded ABI, which is not the ABI of this block. Without
+                // any recorded ABI the current one decides, and the skip has its own reason.
                 if (
-                    abi.block_num >= 0 && !listsAction(contractAbi, trace.act.name) && !isAuthorizedByContract(trace.act)
+                    (abi.block_num >= 0 || abi.current) &&
+                    !listsAction(contractAbi, trace.act.name) && !isAuthorizedByContract(trace.act)
                 ) {
-                    this.skipRecord('unlisted_action', trace.act.account, {
+                    this.skipRecord(abi.current ? 'unlisted_action_current_abi' : 'unlisted_action', trace.act.account, {
                         name: trace.act.name, block_num: block.block_num, tx_id: tx.id, abi_block_num: abi.block_num
                     });
 
@@ -751,6 +755,7 @@ export default class StateReceiver implements IShipConsumer {
         }
 
         let abiJson: any, abiBlock: number;
+        let current = false;
 
         let rawAbi = await this.database.fetchAbi(contract, blockNum);
 
@@ -779,6 +784,7 @@ export default class StateReceiver implements IShipConsumer {
                 try {
                     abiJson = (await this.connection.chain.rpc.get_abi(contract)).abi;
                     abiBlock = -1;
+                    current = true;
                 } catch (e) {
                     logger.warn('Could not fetch ABI of ' + contract, e);
                 }
@@ -788,7 +794,8 @@ export default class StateReceiver implements IShipConsumer {
         const cache: AbiCache = {
             json: abiJson ? abiJson : null,
             abi: abiJson ? (abiJson instanceof ABI ? abiJson : ABI.from(abiJson)) : null,
-            block_num: abiBlock
+            block_num: abiBlock,
+            ...(current && { current })
         };
 
         if (cache.abi === null) {

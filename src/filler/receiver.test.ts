@@ -602,6 +602,48 @@ describe('StateReceiver', () => {
             expect(await skipCount('unlisted_action')).to.equal(0);
         });
 
+        it('leaves an unlisted action out under the current ABI and counts it under its own reason', async () => {
+            const { receiver, handled } = createTraceStub(abi, -1);
+            receiver.abis.atomicmarket.current = true;
+            sinon.stub(logger, 'warn');
+
+            await receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1])), tx);
+            await receiver.handleActionTrace(block, makeTrace('setversion', payload), tx);
+
+            expect(handled.map(act => act.name)).to.deep.equal(['setversion']);
+            expect(await skipCount('unlisted_action')).to.equal(0);
+            expect(await skipCount('unlisted_action_current_abi')).to.equal(1);
+        });
+
+        it('does not skip an action that the contract authorized under the current ABI', async () => {
+            const { receiver, handled } = createTraceStub(abi, -1);
+            receiver.abis.atomicmarket.current = true;
+
+            await expect(receiver.handleActionTrace(block, makeTrace('unlisted', new Uint8Array([1]), ['atomicmarket']), tx))
+                .rejects.toThrow();
+
+            expect(handled).to.deep.equal([]);
+            expect(await skipCount('unlisted_action_current_abi')).to.equal(0);
+        });
+
+        for (const [label, later, current] of [['no', null, true], ['a later', new Uint8Array([1]), undefined]] as const) {
+            it(`marks the fallback as the current ABI only when there is no recorded one (${label} recorded ABI)`, async () => {
+                const { receiver } = createTraceStub(abi);
+                receiver.abis = {};
+                receiver.database = {
+                    fetchAbi: async (): Promise<null> => null,
+                    fetchNextAbi: async (): Promise<any> => later && { data: later, block_num: 300 },
+                };
+                receiver.connection = { chain: { deserializeAbi: () => abi, rpc: { get_abi: async (): Promise<any> => ({ abi }) } } };
+                sinon.stub(logger, 'warn');
+
+                const cache = await receiver.fetchContractAbi('atomicmarket', 200);
+
+                expect(cache.block_num).to.equal(-1);
+                expect(cache.current).to.equal(current);
+            });
+        }
+
         it('accepts the authorization of the contract with any permission', async () => {
             const logAbi = ABI.from({
                 version: 'eosio::abi/1.1',
