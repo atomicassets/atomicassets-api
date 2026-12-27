@@ -11,7 +11,7 @@ import { preventInt64Overflow } from '../../../utils/binary';
 import { decodeDatabaseName, encodeDatabaseName } from '../../utils';
 import Filler from '../../filler';
 import DataProcessor from '../../processor';
-import { oraclePairToDatabaseRow, PairRow, PairsTableRow } from './pairs';
+import { insertOraclePairRow, oraclePairToDatabaseRow, PairRow, PairsTableRow } from './pairs';
 
 export const DELPHIORACLE_BASE_PRIORITY = 0;
 
@@ -102,19 +102,11 @@ export default class DelphiOracleHandler extends ContractHandler {
         await client.query('SAVEPOINT delphioracle_pair');
 
         try {
-            const keys = Object.keys(data) as Array<keyof PairRow>;
-            const result = await client.query(
-                'INSERT INTO delphioracle_pairs (' +
-                keys.map((key) => client.escapeIdentifier(key)).join(',') +
-                ') VALUES (' +
-                keys.map((_, index) => '$' + (index + 1)).join(',') +
-                ') ON CONFLICT (contract, delphi_pair_name) DO NOTHING',
-                keys.map(key => data[key])
-            );
+            const created = await insertOraclePairRow(client, data);
 
             await client.query('RELEASE SAVEPOINT delphioracle_pair');
 
-            return result.rowCount > 0;
+            return created;
         } catch (e) {
             await client.query('ROLLBACK TO SAVEPOINT delphioracle_pair');
             logger.warn('DelphiOracle: could not store pair ' + data.delphi_pair_name, e);

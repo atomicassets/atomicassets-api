@@ -1,3 +1,5 @@
+import { PoolClient } from 'pg';
+
 import logger from '../../../utils/logger';
 import { retryTransient, RetryOptions } from '../../../utils/retry';
 import { encodeDatabaseName } from '../../utils';
@@ -73,6 +75,19 @@ export function oraclePairToDatabaseRow(contract: string, table: PairsTableRow):
         updated_at_time: 0,
         updated_at_block: 0
     };
+}
+
+/** Adds a pair and returns whether it was missing. A stored one keeps its median. */
+export async function insertOraclePairRow(client: PoolClient, row: PairRow): Promise<boolean> {
+    const keys = Object.keys(row) as Array<keyof PairRow>;
+    const result = await client.query(
+        'INSERT INTO delphioracle_pairs (' + keys.map(key => client.escapeIdentifier(key)).join(',') +
+        ') VALUES (' + keys.map((_, index) => '$' + (index + 1)).join(',') +
+        ') ON CONFLICT (contract, delphi_pair_name) DO NOTHING',
+        keys.map(key => row[key])
+    );
+
+    return result.rowCount > 0;
 }
 
 /**

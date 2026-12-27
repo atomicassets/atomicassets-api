@@ -72,8 +72,12 @@ const ABIS: Record<string, ABI> = {
         lognewauct: 'auction_id uint64, seller name, asset_ids uint64[], starting_bid asset, duration uint32, end_time uint32, maker_marketplace name, collection_name name, collection_fee float64',
         declinebuyo: 'buyoffer_id uint64, decline_memo string',
         cancelsale: 'sale_id uint64',
+        token: 'token_contract name, token_symbol symbol',
+        symbolpair: 'listing_symbol symbol, settlement_symbol symbol, delphi_pair_name name, invert_delphi_pair bool',
+        purchasesale: 'buyer name, sale_id uint64, intended_delphi_median uint64, taker_marketplace name',
+        config: 'version string, sale_counter uint64, auction_counter uint64, minimum_bid_increase float64, minimum_auction_duration uint32, maximum_auction_duration uint32, auction_reset_duration uint32, supported_tokens token[], supported_symbol_pairs symbolpair[], maker_market_fee float64, taker_market_fee float64, atomicassets_account name, delphioracle_account name',
         royaltyconf: 'collection name, founders pair[], attribute_mode uint8, split_founders uint32, split_templates uint32, split_attributes uint32',
-    }, ['lognewsale', 'lognewtbuyo', 'lognewbuyo', 'lognewauct', 'declinebuyo', 'cancelsale'], ['royaltyconf']),
+    }, ['lognewsale', 'lognewtbuyo', 'lognewbuyo', 'lognewauct', 'declinebuyo', 'cancelsale', 'purchasesale'], ['royaltyconf', 'config']),
     [TOOLS]: buildAbi({
         lognewlink: 'link_id uint64, creator name, key public_key, asset_ids uint64[], memo string',
     }, ['lognewlink']),
@@ -185,6 +189,7 @@ describe('ingested values (live database)', function () {
     let connection: ConnectionManager;
     let raw: Client;
     let oraclePairs: any[];
+    let symbolPairs: any[];
 
     before(async () => {
         connection = new ConnectionManager({ ...connectionConfig, postgres: getTestPostgresConfig() });
@@ -201,10 +206,13 @@ describe('ingested values (live database)', function () {
 
     beforeEach(() => {
         oraclePairs = [];
+        symbolPairs = [];
         sinon.stub(connection.chain.rpc as any, 'get_info').resolves({ last_irreversible_block_num: BLOCK - 400, head_block_num: BLOCK + 1_000_000 });
         sinon.stub(connection.chain.rpc as any, 'get_table_rows').callsFake(async (params: any) => {
             if (params.code === ORACLE) {
-                return { rows: oraclePairs.filter(pair => !params.lower_bound || pair.name === params.lower_bound) };
+                const rows = oraclePairs.filter(pair => !params.lower_bound || pair.name === params.lower_bound);
+
+                return { rows: rows.slice(0, params.limit ?? 10) };
             }
 
             if (params.table === 'tokenconfigs') {
@@ -215,7 +223,7 @@ describe('ingested values (live database)', function () {
                 rows: [{
                     version: '1.3.1', atomicassets_account: ASSETS, delphioracle_account: ORACLE, collection_format: [{ name: 'name', type: 'string' }],
                     supported_tokens: params.code === MARKET ? [{ token_contract: 'ivtoken', token_symbol: '4,TOK' }] : [],
-                    supported_symbol_pairs: [], maker_market_fee: 0.01, taker_market_fee: 0.01, minimum_auction_duration: 1,
+                    supported_symbol_pairs: params.code === MARKET ? symbolPairs : [], maker_market_fee: 0.01, taker_market_fee: 0.01, minimum_auction_duration: 1,
                     maximum_auction_duration: 2, minimum_bid_increase: 0.1, auction_reset_duration: 1,
                 }],
             };
@@ -538,6 +546,16 @@ describe('ingested values (live database)', function () {
             () => [createLog({ mdata: '{"cardid":{"toString":1,"valueOf":1}}' })], () => [],
             'SELECT mutable_data FROM simpleassets_assets WHERE contract = \'' + SIMPLE + '\'',
             [{ mutable_data: { cardid: { toString: 1, valueOf: 1 } } }]);
+
+        const groups = 'SELECT mutable_data->>\'cardid\' IS NOT NULL AS stored, mint_group, mint_number FROM simpleassets_assets WHERE contract = \'' + SIMPLE + '\'';
+
+        for (const [label, value, group] of [
+            ['a list', [1], '1'], ['a longer list', ['a', 'b'], 'a,b'], ['an object', { x: 1 }, '[object Object]'],
+        ] as const) {
+            stores('keeps the group of a card whose group field is ' + label,
+                () => [createLog({ mdata: JSON.stringify({ cardid: value }) })], () => [],
+                groups, [{ stored: true, mint_group: JSON.stringify(['cards', group]), mint_number: null }]);
+        }
     });
 
     describe('stored maximum of numbers', () => {
@@ -765,6 +783,109 @@ describe('ingested values (live database)', function () {
                 await raw.query('ALTER TABLE delphioracle_pairs DROP CONSTRAINT iv_reject');
             }
         });
+    });
+
+    describe('oracle pairs of market symbol pairs', () => {
+        const longPair = 'iv.oraclepaij';
+        const symbolPair = (delphiPair: string, listingSymbol: string = '2,USD'): any => ({
+            listing_symbol: listingSymbol, settlement_symbol: '4,TOK', delphi_pair_name: delphiPair, invert_delphi_pair: false,
+        });
+        const configRow = (...pairs: any[]): Row => tableRow(MARKET, 'config', {
+            version: '1.3.1', sale_counter: 1, auction_counter: 1, minimum_bid_increase: 0.1, minimum_auction_duration: 1,
+            maximum_auction_duration: 2, auction_reset_duration: 1, supported_symbol_pairs: pairs,
+            supported_tokens: [{ token_contract: 'ivtoken', token_symbol: '4,TOK' }], maker_market_fee: 0.01, taker_market_fee: 0.01,
+            atomicassets_account: ASSETS, delphioracle_account: ORACLE,
+        });
+        const purchase = (saleId: number): Trace => userAction(MARKET, 'purchasesale', {
+            buyer: USER, sale_id: saleId, intended_delphi_median: 500, taker_marketplace: '',
+        });
+        const usdSale = (saleId: number): Trace => contractLog(MARKET, 'lognewsale', {
+            ...saleData, sale_id: saleId, asset_ids: [saleId], listing_price: '10.00 USD',
+        });
+        const warned = (text: string): boolean => (logger.warn as sinon.SinonStub).getCalls().some(call => String(call.args[0]).includes(text));
+
+        async function mappings(): Promise<any[]> {
+            const { rows } = await raw.query(
+                `SELECT listing_symbol, left(delphi_pair_name, 11) AS prefix, length(delphi_pair_name) AS length
+                 FROM atomicmarket_symbol_pairs JOIN delphioracle_pairs USING (delphi_pair_name)
+                 WHERE market_contract = $1 ORDER BY listing_symbol`,
+                [MARKET]
+            );
+
+            return rows;
+        }
+
+        it('reads an oracle pair at startup that the first page of the pairs table does not have', async () => {
+            const names = Array.from({ length: 100 }, (_, index) => 'ivp' + String.fromCharCode(97 + index % 26) + String.fromCharCode(97 + Math.floor(index / 26)));
+            oraclePairs = [...names, 'ivpzz', longPair].map(name => ({ ...PAIR, name }));
+            symbolPairs = [symbolPair('ivpzz'), symbolPair(longPair, '2,EUR')];
+
+            await start('head');
+
+            expect(await mappings()).to.deep.equal([
+                { listing_symbol: 'EUR', prefix: 'iv.oraclepa', length: 12 },
+                { listing_symbol: 'USD', prefix: 'ivpzz', length: 5 },
+            ]);
+        });
+
+        it('starts without a symbol pair whose oracle pair is missing or has no row form', async () => {
+            oraclePairs = [{ ...PAIR, name: 'ivbad', base_symbol: '4,' }, PAIR];
+            symbolPairs = [symbolPair('ivgone', '2,EUR'), symbolPair('ivbad', '2,GBP'), symbolPair('ivpair')];
+
+            await start('head');
+
+            expect((await mappings()).map(row => row.listing_symbol)).to.deep.equal(['USD']);
+            expect(warned('skipping symbol pair 2,EUR:4,TOK')).to.equal(true);
+            expect(warned('skipping symbol pair 2,GBP:4,TOK')).to.equal(true);
+        });
+
+        it('does not start when the read of an oracle pair fails', async () => {
+            symbolPairs = [symbolPair('ivpair')];
+            const read = connection.chain.rpc.get_table_rows as sinon.SinonStub;
+            read.withArgs(sinon.match({ code: ORACLE, lower_bound: 'ivpair' })).rejects(new Error('HTTP 503'));
+            let error: any;
+
+            try {
+                await start('head');
+            } catch (e) {
+                error = e;
+            }
+
+            expect(error?.message).to.equal('HTTP 503');
+            expect(await mappings()).to.deep.equal([]);
+        });
+
+        for (const mode of ['head', 'catchup'] as const) {
+            it('changes to a 13 character pair, keeps the mapping for an invalid one and prices by block (' + mode + ')', async () => {
+                oraclePairs = [PAIR];
+                symbolPairs = [symbolPair('ivpair')];
+                const receiver = await start(mode);
+                oraclePairs = [PAIR, { ...PAIR, name: longPair, quoted_precision: '5' }, { ...PAIR, name: 'ivbad', quoted_precision: '9223372036854775808' }];
+
+                if (mode === 'catchup') {
+                    receiver.collectedBlocks = 20;
+                }
+                const step = async (offset: number, traces: Trace[], rows: Row[]): Promise<void> => send(receiver, traces, rows, BLOCK + offset);
+                await step(0, [usdSale(1), usdSale(2), usdSale(3)], []);
+                await step(1, [purchase(1)], [configRow(symbolPair(longPair))]);
+                await step(2, [purchase(2)], [configRow(symbolPair('ivbad'))]);
+                await step(3, [purchase(3)], []);
+                await step(4, [], []);
+                await expectCheckpoint(receiver, BLOCK + 4);
+
+                const { rows } = await raw.query(
+                    'SELECT sale_id, final_price FROM atomicmarket_sales WHERE market_contract = $1 ORDER BY sale_id', [MARKET]
+                );
+                // One more digit of oracle precision makes the price ten times higher.
+                expect(rows).to.deep.equal([
+                    { sale_id: '1', final_price: '2000000' },
+                    { sale_id: '2', final_price: '20000000' },
+                    { sale_id: '3', final_price: '20000000' },
+                ]);
+                expect(await mappings()).to.deep.equal([{ listing_symbol: 'USD', prefix: 'iv.oraclepa', length: 12 }]);
+                expect(warned('uses the delphi pair ivbad')).to.equal(true);
+            });
+        }
     });
 
     describe('position of the reader', () => {

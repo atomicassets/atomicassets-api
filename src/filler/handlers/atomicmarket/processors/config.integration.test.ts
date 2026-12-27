@@ -524,6 +524,9 @@ describe('configProcessor supported_symbol_pairs reconciliation', () => {
     beforeEach(async () => {
         await client.query('BEGIN');
         await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+        for (const name of ['waxpusd', 'usdwaxp', 'waxpeur']) {
+            await storeOraclePair(client, name);
+        }
         processor = new DataProcessor(ProcessingState.HEAD, createMockModuleLoader());
         db = createTestTransaction(client);
         destroyProcessor = null;
@@ -708,7 +711,7 @@ describe('configProcessor supported_symbol_pairs reconciliation', () => {
         } finally {
             await client.query('COMMIT');
             await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
-            await client.query('DELETE FROM delphioracle_pairs WHERE contract = $1 AND delphi_pair_name = $2', ['delphioracle', 'waxpusd']);
+            await client.query('DELETE FROM delphioracle_pairs WHERE contract = $1', ['delphioracle']);
             await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
             await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
             await client.query('DELETE FROM reversible_blocks WHERE reader = $1', [READER_NAME]);
