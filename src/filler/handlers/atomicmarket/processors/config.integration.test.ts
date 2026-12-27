@@ -55,6 +55,14 @@ function createMockCore(version: string, markerBlock: number | null): any {
     };
 }
 
+async function storeOraclePair(client: Client, name: string): Promise<void> {
+    await client.query(
+        'INSERT INTO delphioracle_pairs (contract, delphi_pair_name, median, median_precision, base_symbol, base_precision, quote_symbol, quote_precision, updated_at_block, updated_at_time) ' +
+            'VALUES (\'delphioracle\', $1, 500, 4, \'WAX\', 8, \'USD\', 2, 1, 1) ON CONFLICT DO NOTHING',
+        [name]
+    );
+}
+
 describe('configProcessor v2 legacy bundle marker', () => {
     let client: Client;
     let processor: DataProcessor;
@@ -125,6 +133,7 @@ describe('configProcessor v2 legacy bundle marker', () => {
                 await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
                 await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
                 await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+                await storeOraclePair(client, 'waxusd');
                 const populated = {
                     ...createConfigValue('1.2.2'),
                     supported_tokens: [{ token_contract: 'eosio.token', token_symbol: '8,WAX' }],
@@ -578,6 +587,7 @@ describe('configProcessor supported_symbol_pairs reconciliation', () => {
         it(`updates pair mapping in place when supported_symbol_pairs length is unchanged (${buffered ? 'buffered' : 'direct'})`, async () => {
             await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
             await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await storeOraclePair(client, 'usdwaxp');
             const before = {
                 ...createConfigValue('2.2.0'),
                 supported_symbol_pairs: [
@@ -932,6 +942,208 @@ describe('configProcessor symbol pairs across a commit batch', () => {
 
             expect(await readSale(SALE_ID)).to.deep.equal({ state: SaleState.SOLD.valueOf(), final_price: PRICE_DIRECT });
             expect(await readPairNames()).to.deep.equal(['usdwaxp', 'waxpeur']);
+        }
+    });
+});
+
+describe('configProcessor symbol pairs with an oracle pair that is not stored', () => {
+    const SALE_ID = '700010';
+    const stored = { listing_symbol: '2,USD', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpusd', invert_delphi_pair: false };
+    const remapped = { ...stored, delphi_pair_name: 'usdwaxp', invert_delphi_pair: true };
+    const added = { listing_symbol: '2,EUR', settlement_symbol: '8,WAX', delphi_pair_name: 'waxpeur', invert_delphi_pair: false };
+    const chainPairs: Record<string, any> = {
+        usdwaxp: { name: 'usdwaxp', base_symbol: '2,USD', quote_symbol: '8,WAX', quoted_precision: 4 },
+        waxpeur: { name: 'waxpeur', base_symbol: '8,WAX', quote_symbol: '2,EUR', quoted_precision: 4 },
+    };
+
+    let client: Client;
+    let processor: DataProcessor;
+    let db: ContractDBTransaction;
+    let core: any;
+    let destructors: Array<() => any>;
+    let reads: string[];
+    let readPair: (name: string) => any;
+
+    before(async () => {
+        client = createProcessorTestContext().client;
+        await client.connect();
+    });
+
+    after(async () => {
+        await client.end();
+    });
+
+    beforeEach(async () => {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+        await client.query('DELETE FROM delphioracle_pairs WHERE contract = \'delphioracle\'');
+        await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+        await storeOraclePair(client, 'waxpusd');
+        destructors = [];
+        reads = [];
+        readPair = (): any => ({ rows: [], more: false });
+    });
+
+    afterEach(async () => {
+        destructors.map(fn => fn());
+        await client.query('ROLLBACK');
+    });
+
+    function config(...pairs: any[]): ConfigTableRow {
+        return { ...createConfigValue('2.2.0'), supported_symbol_pairs: pairs };
+    }
+
+    async function start(buffered: boolean, currentBlock?: number, initial: ConfigTableRow = config(stored)): Promise<void> {
+        processor = new DataProcessor(buffered ? ProcessingState.CATCHUP : ProcessingState.HEAD, createMockModuleLoader());
+        db = createTestTransaction(client, READER_NAME, currentBlock);
+        if (buffered) db.enableWriteBuffer();
+        core = createMockCore('2.2.0', null);
+        core.connection = { chain: { rpc: {
+            get_info: async () => ({ head_block_num: 100000000 }),
+            get_table_rows: async (params: any) => {
+                if (params.table === 'config') return { rows: [initial] };
+                reads.push(params.lower_bound);
+                return readPair(params.lower_bound);
+            },
+        } } };
+        await AtomicMarketHandler.prototype.init.call(core, client as any);
+        destructors.push(configProcessor(core, processor), saleProcessor(core, processor, createMockNotifier()));
+    }
+
+    function queueConfig(block: any, value: ConfigTableRow): void {
+        processor.processContractRow(block, createContractRow(MARKET_CONTRACT, 'config', value, true));
+    }
+
+    // Runs the queue and the check that Postgres otherwise defers to the commit.
+    async function execute(): Promise<void> {
+        await processor.executeHeadQueue(db);
+        await db.query('SET CONSTRAINTS atomicmarket_symbol_pairs_delphi_fkey IMMEDIATE');
+        await db.query('SET CONSTRAINTS atomicmarket_symbol_pairs_delphi_fkey DEFERRED');
+    }
+
+    async function readMappings(): Promise<string[]> {
+        const result = await db.query(
+            'SELECT listing_symbol, delphi_pair_name, invert_delphi_pair FROM atomicmarket_symbol_pairs WHERE market_contract = $1 ORDER BY listing_symbol',
+            [MARKET_CONTRACT]
+        );
+        return result.rows.map((row: any) => [row.listing_symbol, row.delphi_pair_name, row.invert_delphi_pair].join(':'));
+    }
+
+    async function readOraclePairs(): Promise<string[]> {
+        const result = await db.query('SELECT delphi_pair_name FROM delphioracle_pairs WHERE contract = \'delphioracle\' ORDER BY 1');
+        return result.rows.map((row: any) => row.delphi_pair_name);
+    }
+
+    async function settleSale(): Promise<string> {
+        await client.query(
+            'INSERT INTO atomicmarket_sales (market_contract, sale_id, seller, listing_price, listing_symbol, settlement_symbol, ' +
+                'assets_contract, offer_id, maker_marketplace, collection_name, collection_fee, state, updated_at_block, updated_at_time, created_at_block, created_at_time) ' +
+                'VALUES ($1, $2, \'seller\', 1000, \'USD\', \'WAX\', $3, 1, \'\', \'collection\', 0.05, $4, 1, 1, 1, 1)',
+            [MARKET_CONTRACT, SALE_ID, ASSETS_CONTRACT, SaleState.LISTED.valueOf()]
+        );
+        processor.processActionTrace(createBlock(), createTx(), createActionTrace(MARKET_CONTRACT, 'purchasesale', {
+            buyer: 'buyer1111111', sale_id: SALE_ID, intended_delphi_median: '500', taker_marketplace: '',
+        }));
+        await execute();
+        const result = await db.query(
+            'SELECT final_price FROM atomicmarket_sales WHERE market_contract = $1 AND sale_id = $2', [MARKET_CONTRACT, SALE_ID]
+        );
+        return result.rows[0].final_price;
+    }
+
+    for (const buffered of [false, true]) {
+        const mode = buffered ? 'buffered' : 'direct';
+
+        it(`reads the oracle pair from the chain and applies the change (${mode})`, async () => {
+            readPair = (name): any => ({ rows: [chainPairs[name]], more: false });
+            await start(buffered);
+
+            queueConfig(createBlock(), config(remapped, added));
+            queueConfig(createBlock(), config(remapped, added));
+            await execute();
+
+            expect(await readMappings()).to.deep.equal(['EUR:waxpeur:false', 'USD:usdwaxp:true']);
+            expect(await readOraclePairs()).to.deep.equal(['usdwaxp', 'waxpeur', 'waxpusd']);
+            expect(reads).to.deep.equal(['usdwaxp', 'waxpeur']);
+            expect(await settleSale()).to.equal('50000000');
+        });
+
+        it(`keeps the stored mapping when the chain does not have the oracle pair (${mode})`, async () => {
+            await start(buffered);
+
+            queueConfig(createBlock(), config(remapped, added));
+            await execute();
+
+            expect(await readMappings()).to.deep.equal(['USD:waxpusd:false']);
+            expect(await readOraclePairs()).to.deep.equal(['waxpusd']);
+            expect(await settleSale()).to.equal('20000000000');
+
+            // A later change to a pair that exists is still applied.
+            readPair = (name): any => ({ rows: [chainPairs[name]], more: false });
+            queueConfig(createBlock(), config(stored, added));
+            await execute();
+            expect(await readMappings()).to.deep.equal(['EUR:waxpeur:false', 'USD:waxpusd:false']);
+        });
+    }
+
+    it('does not read the chain for an oracle pair that is stored', async () => {
+        await start(false);
+
+        queueConfig(createBlock(), config({ ...stored, invert_delphi_pair: true }));
+        await execute();
+
+        expect(await readMappings()).to.deep.equal(['USD:waxpusd:true']);
+        expect(reads).to.deep.equal([]);
+    });
+
+    it('fails when the chain read fails and leaves the mapping unchanged', async () => {
+        readPair = (): any => { throw new Error('HTTP 503'); };
+        await start(false);
+
+        queueConfig(createBlock(), config(remapped));
+        let error: any;
+        try {
+            await processor.executeHeadQueue(db);
+        } catch (e) {
+            error = e;
+        }
+
+        expect(error?.message).to.equal('HTTP 503');
+        expect(await readMappings()).to.deep.equal(['USD:waxpusd:false']);
+    });
+
+    it('restores the mapping on fork rollback, keeps the oracle pair and applies the replayed change', async () => {
+        const orphanedBlock = createBlock();
+        const initial = { ...config(stored), supported_tokens: [{ token_contract: 'eosio.token', token_symbol: '8,WAX' }] };
+
+        try {
+            readPair = (name): any => ({ rows: [chainPairs[name]], more: false });
+            await start(false, orphanedBlock.block_num, initial);
+
+            queueConfig(orphanedBlock, { ...initial, supported_symbol_pairs: [remapped] });
+            await execute();
+            expect(await readMappings()).to.deep.equal(['USD:usdwaxp:true']);
+
+            await db.rollbackReversibleBlocks(orphanedBlock.block_num);
+            await processor.notifyFork(db);
+            expect(await readMappings()).to.deep.equal(['USD:waxpusd:false']);
+            expect(await readOraclePairs()).to.deep.equal(['usdwaxp', 'waxpusd']);
+
+            queueConfig({ ...orphanedBlock }, { ...initial, supported_symbol_pairs: [remapped] });
+            await execute();
+            expect(await readMappings()).to.deep.equal(['USD:usdwaxp:true']);
+            expect(reads).to.deep.equal(['usdwaxp']);
+        } finally {
+            // rollbackReversibleBlocks commits, so the rows need an explicit cleanup.
+            await client.query('ROLLBACK');
+            await client.query('DELETE FROM atomicmarket_symbol_pairs WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM atomicmarket_tokens WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM delphioracle_pairs WHERE contract = \'delphioracle\'');
+            await client.query('DELETE FROM atomicmarket_config WHERE market_contract = $1', [MARKET_CONTRACT]);
+            await client.query('DELETE FROM reversible_queries WHERE reader = $1', [READER_NAME]);
+            await client.query('DELETE FROM reversible_blocks WHERE reader = $1', [READER_NAME]);
+            await client.query('BEGIN');
         }
     });
 });

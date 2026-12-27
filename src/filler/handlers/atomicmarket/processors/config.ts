@@ -6,6 +6,40 @@ import { ConfigTableRow } from '../types/tables';
 import AtomicMarketHandler, { AtomicMarketUpdatePriority, ReplacedSymbolPair } from '../index';
 import logger from '../../../../utils/winston';
 import { versionDissolvesBundles } from '../legacy-bundles';
+import { fetchOraclePair } from '../../delphioracle/pairs';
+
+/**
+ * Makes sure that delphioracle_pairs has the oracle pair a symbol pair is about
+ * to reference, and returns false when neither the table nor the chain has it.
+ *
+ * The oracle handler follows its tables only at head, so a pair created during
+ * catch-up is missing until the next start. A pair the oracle has deleted since
+ * is missing from both, which happens in a replay of old blocks.
+ */
+async function ensureOraclePair(
+    core: AtomicMarketHandler, db: ContractDBTransaction, block: ShipBlock, delphiContract: string, delphiPairName: string
+): Promise<boolean> {
+    const query = await db.query(
+        'SELECT 1 FROM delphioracle_pairs WHERE contract = $1 AND delphi_pair_name = $2',
+        [delphiContract, delphiPairName]
+    );
+
+    if (query.rowCount > 0) {
+        return true;
+    }
+
+    const row = await fetchOraclePair(core.connection.chain.rpc, delphiContract, delphiPairName, block.block_num);
+
+    if (row === null) {
+        return false;
+    }
+
+    // Not reversible: the row is the state at chain head, like the rows the
+    // oracle handler loads at startup, and does not depend on this block.
+    await db.insert('delphioracle_pairs', row, ['contract', 'delphi_pair_name'], false, true, 'nothing');
+
+    return true;
+}
 
 export function configProcessor(core: AtomicMarketHandler, processor: DataProcessor): () => any {
     const destructors: Array<() => any> = [];
@@ -104,7 +138,27 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                 nextPairKeys.add(key);
                 const storedPair = storedPairs.get(key);
 
-                if (typeof storedPair === 'undefined') {
+                if (
+                    storedPair &&
+                    storedPair.delphi_contract === delta.value.delphioracle_account &&
+                    storedPair.delphi_pair_name === pair.delphi_pair_name &&
+                    Boolean(storedPair.invert_delphi_pair) === Boolean(pair.invert_delphi_pair)
+                ) {
+                    continue;
+                }
+
+                if (!await ensureOraclePair(core, db, block, delta.value.delphioracle_account, pair.delphi_pair_name)) {
+                    logger.warn(
+                        'AtomicMarket: symbol pair ' + key + ' uses the delphi pair ' + pair.delphi_pair_name + ' of ' +
+                        delta.value.delphioracle_account + ', which does not exist on chain. ' +
+                        (storedPair ? 'Keeping the stored mapping to ' + storedPair.delphi_pair_name : 'Skipping the symbol pair') +
+                        ' at block #' + block.block_num
+                    );
+
+                    continue;
+                }
+
+                if (!storedPair) {
                     await db.insert('atomicmarket_symbol_pairs', {
                         market_contract: core.args.atomicmarket_account,
                         listing_symbol: listingSymbol,
@@ -113,11 +167,7 @@ export function configProcessor(core: AtomicMarketHandler, processor: DataProces
                         delphi_pair_name: pair.delphi_pair_name,
                         invert_delphi_pair: pair.invert_delphi_pair
                     }, ['market_contract', 'listing_symbol', 'settlement_symbol'], true, true, 'nothing');
-                } else if (
-                    storedPair.delphi_contract !== delta.value.delphioracle_account ||
-                    storedPair.delphi_pair_name !== pair.delphi_pair_name ||
-                    Boolean(storedPair.invert_delphi_pair) !== Boolean(pair.invert_delphi_pair)
-                ) {
+                } else {
                     core.replacedSymbolPairs.push({...storedPair, last_block: block.block_num});
 
                     await db.update('atomicmarket_symbol_pairs', {

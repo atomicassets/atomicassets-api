@@ -9,29 +9,12 @@ import logger from '../../../utils/winston';
 import { eosioTimestampToDate } from '../../../utils/eosio';
 import Filler from '../../filler';
 import DataProcessor from '../../processor';
+import { oraclePairToDatabaseRow, PairsTableRow } from './pairs';
 
 export const DELPHIORACLE_BASE_PRIORITY = 0;
 
 export type DelphiOracleArgs = {
     delphioracle_account: string
-};
-
-type PairsTableRow = {
-    active: boolean,
-    bounty_awarded: boolean,
-    bounty_edited_by_custodians: boolean,
-    proposer: string,
-    name: string,
-    bounty_amount: string,
-    approving_custodians: string[],
-    approving_oracles: string[],
-    base_symbol: string,
-    base_type: number,
-    base_contract: string,
-    quote_symbol: string,
-    quote_type: number,
-    quote_contract: string,
-    quoted_precision: string
 };
 
 type DatapointsTableRow = {
@@ -203,17 +186,6 @@ export default class DelphiOracleHandler extends ContractHandler {
     }
 
     private getDatabaseRow(table: PairsTableRow): any {
-        return {
-            contract: this.args.delphioracle_account,
-            delphi_pair_name: table.name,
-            base_symbol: table.base_symbol.split(',')[1],
-            base_precision: table.base_symbol.split(',')[0],
-            quote_symbol: table.quote_symbol.split(',')[1],
-            quote_precision: table.quote_symbol.split(',')[0],
-            median: 1, // should not be 0
-            median_precision: table.quoted_precision,
-            updated_at_time: 0,
-            updated_at_block: 0
-        };
+        return oraclePairToDatabaseRow(this.args.delphioracle_account, table);
     }
 }
