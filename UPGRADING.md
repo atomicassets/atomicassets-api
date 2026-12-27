@@ -247,7 +247,10 @@ outside the migration transaction) on `atomicmarket_royalties_config(founders)`,
 `atomicmarket_royalties_attributes(recipients)` to back
 `/v1/royalties/accounts/:account/collections`. The API server keeps serving
 throughout, and on chains without populated v2 royalty rules the builds take
-milliseconds. Pre-build them with the statements in
+milliseconds. The filler runs the file itself at startup and reads no block until
+the builds finish. Each build also waits for older transactions in the same
+database, so a dump or another long transaction extends the wait. Pre-build them
+with the statements in
 `definitions/migrations/2.0.14/atomicmarket-deferred.sql` to remove boot wait
 on populated chains.
 
