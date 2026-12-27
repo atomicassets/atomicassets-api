@@ -45,8 +45,8 @@ importers:
         specifier: ^0.4.0
         version: 0.4.0
       micro-memoize:
-        specifier: ^5.2.1
-        version: 5.2.1
+        specifier: ^5.2.4
+        version: 5.2.4
       p-queue:
         specifier: ^9.3.3
         version: 9.3.3
@@ -2330,8 +2330,8 @@ packages:
     resolution: {integrity: sha512-iclAHeNqNm68zFtnZ0e+1L2yUIdvzNoauKU4WBA3VvH/vPFieF7qfRlwUZU+DA9P9bPXIS90ulxoUoCH23sV2w==}
     engines: {node: '>= 0.6'}
 
-  micro-memoize@5.2.1:
-    resolution: {integrity: sha512-NUjnaqAYZfhmg2Dcx1+ftN0Jca3Nz/xCqVTnbJaBiL74V2wPQxXGfj9nZSgDqrT7l5+sKifzVuPq88sOZGnCyQ==}
+  micro-memoize@5.2.4:
+    resolution: {integrity: sha512-zqFfXQs106y4lsdyGZH9GgIuJNCXb7dkDP3dvusivt1F9IFFu5JTpDlQpuhhSTB7a1S1trNgq/JQxt5wXpZClg==}
 
   mime-db@1.52.0:
     resolution: {integrity: sha512-sPU4uV7dYlvtWJxwwxHD0PuihVNiE7TyAbQ5SWxDCB9mUYvOgroQOwYQQOKPJ8CIbE+1ETVlOoK1UC2nU3gYvg==}
@@ -5180,7 +5180,7 @@ snapshots:
 
   methods@1.1.2: {}
 
-  micro-memoize@5.2.1:
+  micro-memoize@5.2.4:
     dependencies:
       fast-equals: 5.4.8
       fast-stringify: 4.0.3
