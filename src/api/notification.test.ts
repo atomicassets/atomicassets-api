@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as sinon from 'sinon';
 
 import ApiNotificationReceiver from './notification';
@@ -13,13 +13,13 @@ type Harness = {
     emit: (message: string, channel?: string) => Promise<void>;
 };
 
-function createHarness(): Harness {
+function createHarness(subscribe: (channel: string) => Promise<unknown> = async () => 1): Harness {
     let handler: (channel: string, message: string) => Promise<void>;
 
     const ioRedisSub = {
         setMaxListeners: (): void => undefined,
         getMaxListeners: (): number => 10,
-        subscribe: (_channel: string, callback: () => void): void => callback(),
+        subscribe,
         on: (event: string, listener: (channel: string, message: string) => Promise<void>): void => {
             if (event === 'message') {
                 handler = listener;
@@ -600,5 +600,25 @@ describe('ApiNotificationReceiver', () => {
             expect(received[0].data.tx).to.equal(undefined);
             expect(received[0]).to.deep.equal(notification);
         });
+    });
+});
+
+describe('ApiNotificationReceiver subscription', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        sinon.restore();
+    });
+
+    it('subscribes again after a failed attempt and stops after a success', async () => {
+        vi.useFakeTimers();
+        sinon.stub(logger, 'warn');
+        const subscribe = sinon.stub();
+        subscribe.onFirstCall().rejects(new Error('max retries'));
+        subscribe.resolves(1);
+
+        createHarness(subscribe);
+        await vi.advanceTimersByTimeAsync(20_000);
+
+        expect(subscribe.args).to.deep.equal([[CHANNEL], [CHANNEL]]);
     });
 });

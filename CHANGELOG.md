@@ -10,6 +10,21 @@ order; the entry is the editorial text of the version's GitHub Release. The 1.7
 maintenance line continues in `CHANGELOG.md` on the `release/1.7` branch. This
 project follows semantic versioning.
 
+## [2.9.1]
+
+The API keeps serving when Redis is down.
+
+### Upgrading
+
+- `/healthc` of the API server checks only the database. It answered HTTP 500 without Redis before, which let an orchestrator stop a working server. Monitor Redis through the `eos_contract_api_redis_live` gauge. `/health` and `/alive` report a lost connection, but not a server that holds the connection open and gives no answer. `/healthc` of the filler is unchanged.
+- While Redis is down or gives no answer, each API process counts the rate limit in its own memory. With several processes behind one address, a client can send up to the limit to each of them.
+
+### Bug fixes
+
+- A request no longer waits for a lost Redis connection or fails with it. The API answers without the response cache, counts the rate limit in memory, and returns to Redis when it is back. A Redis command of a request, or of the metrics endpoint, waits 500 ms at most, and after such a wait the API skips Redis for 5 seconds.
+- A cached response is written with its expiry in one command. A failure between the two former commands left a key that never expired.
+- The API subscribes again when its first subscription to the notification channel fails. Before, its websocket events stopped until a restart.
+
 ## [2.9.0]
 
 Adds endpoints for template market depth and for the royalty collections of an account, and new filters for template statistics. Logs are now JSON, and the upgrade builds new indexes at startup.

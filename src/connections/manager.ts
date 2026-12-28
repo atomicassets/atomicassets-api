@@ -89,6 +89,15 @@ export default class ConnectionManager {
     async alive(): Promise<boolean> {
         try {
             await this.redis.ioRedis.ping();
+        } catch {
+            return false;
+        }
+
+        return await this.databaseAlive();
+    }
+
+    async databaseAlive(): Promise<boolean> {
+        try {
             await this.database.pool.query('SELECT 1');
 
             return true;

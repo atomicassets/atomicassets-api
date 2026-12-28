@@ -2,6 +2,7 @@ import {Gauge, Registry} from 'prom-client';
 import type {Pool} from 'pg';
 import ConnectionManager from '../connections/manager';
 import logger from '../utils/logger';
+import {withRedisDeadline} from '../utils/redis-deadline';
 
 interface IMetrics {
     psql_connection?: Gauge<any>,
@@ -180,7 +181,8 @@ export class MetricsCollectorHandler {
         if (this.collectFrom.redis_connection === false) return Promise.resolve();
 
         try {
-            const res = await this.connections.redis.ioRedis.ping();
+            const redis = this.connections.redis.ioRedis;
+            const res = await withRedisDeadline(redis, () => redis.ping());
 
             this.metrics.redis_connection.labels(this.process, this.hostname).set(res === 'PONG' ? 1 : 0);
         } catch (e) {
