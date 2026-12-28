@@ -17,6 +17,8 @@ import ConnectionManager from '../connections/manager';
 import {IServerConfig} from '../types/config';
 import logger from '../utils/logger';
 import {expressRedisCache, ExpressRedisCacheHandler} from '../utils/cache';
+import {FallbackRateLimitStore} from '../utils/rate-limit-store';
+import {withRedisDeadline} from '../utils/redis-deadline';
 import {compileRequestWhitelist, warnIfWhitelistTrustsForwardedHeader} from '../utils/ip-whitelist';
 import {eosioTimestampToDate} from '../utils/eosio';
 import swagger from 'swagger-ui-express';
@@ -173,11 +175,11 @@ class WebServer {
         if (this.server.config.rate_limit) {
             const client = this.server.connection.redis.ioRedis;
 
-            const store = new RedisStore({
+            const store = new FallbackRateLimitStore(new RedisStore({
                 sendCommand: (command: string, ...args: string[]): Promise<any> =>
-                    client.call(command, ...args) as Promise<any>,
+                    withRedisDeadline(client, () => client.call(command, ...args) as Promise<any>),
                 prefix: 'eosio-contract-api:' + server.connection.chain.name + ':rate-limit:'
-            });
+            }));
 
             const keyGenerator = (req: express.Request): string => ipKeyGenerator(req.ip);
 
@@ -439,7 +441,9 @@ class WebServer {
         });
 
         router.get(['/healthc', '/eosio-contract-api/healthc'], async (req, res) => {
-            if (await server.connection.alive()) {
+            // Redis only holds the cache and the rate limit, so losing it must
+            // not take the API out of service. /health reports its state.
+            if (await server.connection.databaseAlive()) {
                 res.status(200).send('success');
             } else {
                 res.status(500).send('error');

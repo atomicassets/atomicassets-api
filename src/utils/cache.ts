@@ -4,6 +4,7 @@ import * as crypto from 'crypto';
 import type { RedisClientInstance } from '../connections/redis';
 
 import logger from './logger';
+import { logRedisFailure, withRedisDeadline } from './redis-deadline';
 import { mergeRequestData } from '../api/namespaces/utils';
 
 
@@ -58,7 +59,11 @@ export function expressRedisCache(
                 key = prefix + ':' + req.baseUrl + req.path + ':' + hash.digest().toString('hex');
             }
 
-            redis.get(key).then(reply => {
+            withRedisDeadline(redis, () => redis.get(key)).catch((error): undefined => {
+                logRedisFailure('Response cache is not available, serving without it', error);
+
+                return undefined;
+            }).then(reply => {
                 let expire = 0;
                 if (reply) {
                     const split = reply.split('::');
@@ -72,6 +77,12 @@ export function expressRedisCache(
                     if (req.method === 'GET' && !options.urlHandler && !options.ignoreQueryString) {
                         res.locals.cacheMissKey = key;
                     }
+
+                    // The cache did not answer, so a store would fail the same way.
+                    if (reply === undefined) {
+                        return next();
+                    }
+
                     const sendFn = res.send.bind(res);
                     const maxValueBytes = options.maxValueBytes ?? defaultMaxValueBytes;
 
@@ -105,11 +116,11 @@ export function expressRedisCache(
                         }
 
                         expire = Date.now() + Math.round(cacheLife) * 1000;
-                        redis.set(key, res.getHeader('content-type') + '::' + res.statusCode + '::' + content + '::' + expire).then(async () => {
-                            await redis.expire(key, Math.round(cacheLife));
-
+                        const value = res.getHeader('content-type') + '::' + res.statusCode + '::' + content + '::' + expire;
+                        const ttl = Math.max(1, Math.round(cacheLife));
+                        withRedisDeadline(redis, () => redis.set(key, value, 'EX', ttl)).then(() => {
                             logger.debug('Cache request ' + key + ' for ' + cacheLife + ' seconds', mergeRequestData(req));
-                        });
+                        }).catch(error => logRedisFailure('Response cache store failed', error));
 
                         return result;
                     };

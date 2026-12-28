@@ -9,13 +9,11 @@ import logger from './logger';
 type RedisLike = {
     get: sinon.SinonStub;
     set: sinon.SinonStub;
-    expire: sinon.SinonStub;
 };
 
 const makeRedis = (): RedisLike => ({
     get: sinon.stub().resolves(null), // no cached entry -> middleware will attempt SET
     set: sinon.stub().resolves('OK'),
-    expire: sinon.stub().resolves(1),
 });
 
 const makeReq = (): express.Request => ({
@@ -70,7 +68,7 @@ const runMiddleware = async (
             }
         });
     });
-    // Let any SET/expire promise chains settle before assertions.
+    // Let any SET promise chains settle before assertions.
     await new Promise<void>((resolve) => setImmediate(resolve));
 };
 
