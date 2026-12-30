@@ -430,6 +430,12 @@ describe('AtomicMarket Stats API', () => {
             expect(await ranked({min_price: '', max_sales: 0})).to.deep.equal([idle.template_id]);
             expect(await ranked({min_price: '', sort: 'sales', order: 'asc', min_sales: '1', page: '2'}))
                 .to.deep.equal([frequent.template_id]);
+            for (const sort of ['price', 'listing_count']) {
+                const page = await getTemplateStatsAction({...filters, sort, page: '2'}, ctx);
+                expect(page.results[0].template.template_id).to.equal(valuable.template_id);
+                expect(page.results[0]).to.include({sales: '1', volume: '10'});
+                expect(await ranked({sort, max_sales: '1'})).to.deep.equal([valuable.template_id]);
+            }
             expect(await ranked({min_sales: '3'})).to.be.empty;
             expect(await ranked({min_sales: '3', after: ''})).to.deep.equal([frequent.template_id]);
         });
@@ -500,6 +506,9 @@ describe('AtomicMarket Stats API', () => {
             const variable = await client.createFullSale({...base, listing_symbol: 'USD', listing_price: 1}, {template_id, schema_name});
             await client.createFullSale({...base, listing_symbol: 'WAX', listing_price: 10}, {template_id, schema_name});
             await client.refreshSalesFilters();
+            // Materialize the indexed winner before the oracle changes. The floor
+            // must still be converted at read time with an empty event queue.
+            await client.query('SELECT update_atomicmarket_template_listings(1000)');
             await client.query("UPDATE delphioracle_pairs SET median = 12 WHERE contract = 'dotest' AND delphi_pair_name = 'usdwax'");
             const ctx = getTestContext(client);
             const filters = {symbol: 'WAX', template_id};
@@ -511,8 +520,45 @@ describe('AtomicMarket Stats API', () => {
             const page = await getTemplateStatsAction({...filters, include_listings: 'true'}, ctx);
             expect(page.results[0].listing_count).to.equal('2');
             expect(page.results[0].lowest_listing_price).to.deep.equal(sales[0].price);
+            const bulk = {symbol: 'WAX', sort: 'price', include_listings: 'true', hide_unlisted_templates: 'true'};
+            expect(await getTemplateStatsAction({...bulk, min_price: '0.00000012'}, ctx)).to.deep.equal(page);
+            expect((await getTemplateStatsAction({...bulk, max_price: '0.00000011'}, ctx)).results).to.be.empty;
             expect((await getTemplateStatsAction({...filters, max_price: '0.00000011'}, ctx)).results).to.be.empty;
             expect((await getTemplateStatsAction({...filters, min_price: 0.00000012}, ctx)).results).to.have.length(1);
+        });
+
+        txit('matches scoped floors and counts across bundled listings, ties and missing indexed prices', async () => {
+            await client.createContractReader();
+            await client.createToken({token_symbol: 'WAX', token_precision: 0});
+            const first = await client.createTemplate();
+            const second = await client.createTemplate({collection_name: first.collection_name});
+            const base = {collection_name: first.collection_name, listing_symbol: 'WAX', settlement_symbol: 'WAX'};
+            const asset = {template_id: first.template_id, schema_name: first.schema_name};
+            const missing = await client.createFullSale({...base, listing_price: 1}, asset);
+            const bundle = await client.createFullSale({...base, listing_price: 8}, asset);
+            const extra = await client.createAsset({
+                collection_name: first.collection_name, template_id: second.template_id, schema_name: second.schema_name
+            });
+            await client.createOfferAsset({offer_id: bundle.offer_id, asset_id: extra.asset_id, index: 2});
+            const tied = await client.createFullSale({...base, listing_price: 4}, asset);
+            await client.refreshSalesFilters();
+            await client.query(`
+                UPDATE atomicmarket_sales_filters SET price = CASE WHEN sale_id = $1 THEN NULL ELSE 8 END
+                WHERE market_contract = 'amtest' AND sale_id IN ($1, $2)
+            `, [missing.sale_id, tied.sale_id]);
+
+            const ctx = getTestContext(client);
+            for (const sort of ['price', 'listing_count']) {
+                for (const order of ['asc', 'desc']) {
+                    const params = {symbol: 'WAX', sort, order, include_listings: 'true', hide_unlisted_templates: 'true'};
+                    const broad = await getTemplateStatsAction(params, ctx);
+                    const scoped = await getTemplateStatsAction({...params, collection_name: first.collection_name, lower_bound: '1'}, ctx);
+                    expect(broad).to.deep.equal(scoped);
+                    expect(broad.results.map((row: any) => row.lowest_listing_price.amount)).to.deep.equal(['8', '8']);
+                    const counts = sort === 'listing_count' && order === 'asc' ? ['1', '3'] : ['3', '1'];
+                    expect(broad.results.map((row: any) => row.listing_count)).to.deep.equal(counts);
+                }
+            }
         });
 
         txit('lets the planner estimate the live listings of a broad listing search', async () => {
@@ -543,9 +589,11 @@ describe('AtomicMarket Stats API', () => {
             await client.query('ANALYZE atomicassets_offers, atomicmarket_sales, atomicmarket_sales_filters');
 
             const estimates: number[] = [];
+            const listingRanks: string[] = [];
             const db = {
                 fetchOne: client.fetchOne.bind(client),
                 query: async (text: string, values?: any[]): Promise<any> => {
+                    if (text.includes('atomicmarket_template_listings_live')) listingRanks.push(text);
                     if (text.includes('unnest(listing.filter)')) {
                         const plan = await client.query('EXPLAIN (FORMAT JSON) ' + text, values);
                         const nodes = [plan.rows[0]['QUERY PLAN'][0].Plan];
@@ -562,6 +610,7 @@ describe('AtomicMarket Stats API', () => {
             for (const params of [
                 {min_listing_count: '1'},
                 {sort: 'price', order: 'asc', hide_unlisted_templates: 'true'},
+                {sort: 'listing_count', order: 'desc', hide_unlisted_templates: 'true'},
                 {include_listings: 'true', hide_unlisted_templates: 'true'}
             ]) {
                 const {results} = await getTemplateStatsAction({symbol: 'TOKEN1', include_listings: 'true', ...params}, getTestContext(db));
@@ -569,7 +618,14 @@ describe('AtomicMarket Stats API', () => {
                 expect(results[0].listing_count).to.equal(String(live));
                 expect(results[0].lowest_listing_price.amount).to.equal('2');
             }
-            expect(estimates).to.have.length(3);
+            expect(estimates).to.have.length(2);
+            expect(listingRanks).to.have.length(2);
+            for (const sql of listingRanks) {
+                expect(sql).not.to.include('unnest(listing.filter)');
+                // Both expensive lookups must be downstream of the page limit.
+                expect(sql).to.match(/LIMIT \$\d+[\s\S]+FROM atomicmarket_sales_master/);
+                expect(sql).to.match(/LIMIT \$\d+[\s\S]+FROM atomicmarket_stats_prices_master/);
+            }
             for (const rows of estimates) expect(rows).to.be.within(live / 2, live * 2);
         });
 

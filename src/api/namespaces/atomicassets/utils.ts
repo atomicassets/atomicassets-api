@@ -242,7 +242,7 @@ export async function buildAssetFilter(
     }
 }
 
-export async function buildGreylistFilter(values: FilterValues, query: QueryBuilder, columns: { collectionName?: string, account?: string[] }): Promise<{whitelistSize?: number}> {
+export async function buildGreylistFilter(values: FilterValues, query: QueryBuilder, columns: { collectionName?: string, account?: string[], useCollectionArray?: boolean }): Promise<{whitelistSize?: number}> {
     const args = await filterQueryArgs(values, {
         collection_blacklist: {type: 'list[name]'},
         collection_whitelist: {type: 'list[name]'},
@@ -256,10 +256,18 @@ export async function buildGreylistFilter(values: FilterValues, query: QueryBuil
     if (columns.collectionName && collectionWhitelist.length) {
         const blocked = new Set(collectionBlacklist);
         const allowed = collectionWhitelist.filter(row => !blocked.has(row));
-        query.equalMany(columns.collectionName, allowed);
+        if (columns.useCollectionArray) {
+            query.addCondition(`${columns.collectionName} = ANY(${query.addVariable(allowed)}::text[])`);
+        } else {
+            query.equalMany(columns.collectionName, allowed);
+        }
         whitelistSize = allowed.length;
     } else if (columns.collectionName && collectionBlacklist.length) {
-        query.notMany(columns.collectionName, collectionBlacklist);
+        if (columns.useCollectionArray) {
+            query.addCondition(`${columns.collectionName} <> ALL(${query.addVariable(collectionBlacklist)}::text[])`);
+        } else {
+            query.notMany(columns.collectionName, collectionBlacklist);
+        }
     }
 
     if (columns.account?.length && args.account_blacklist.length) {

@@ -324,8 +324,17 @@ function filterCount(query: QueryBuilder, column: string, min?: number, max?: nu
     if (max !== undefined) query.addCondition(`COALESCE(${column}, 0) <= ${query.addVariable(max)}`);
 }
 
+function filterPrice(priced: QueryBuilder, min?: string, max?: string): void {
+    for (const [bound, operator] of [[min, '>='], [max, '<=']] as const) {
+        if (bound !== undefined) {
+            priced.addCondition(`master.raw_price ${operator} ${priced.addVariable(bound)}::numeric * power(10::numeric, master.raw_token_precision)`);
+        }
+    }
+}
+
 interface TemplateListingOptions {
     bulk: boolean;
+    compact: 'clean' | 'pending' | false;
     minCount?: number;
     maxCount?: number;
     includeListings: boolean;
@@ -336,6 +345,80 @@ interface TemplateListingOptions {
     order: 'asc' | 'desc';
     page: number;
     limit: number;
+}
+
+// The stored winners and memberships move together in the worker transaction.
+// Replace pending sales in the ranking snapshot, including both sides of a
+// move between templates. Only changed groups need a new floor lookup.
+function compactTemplateWinners(clean: boolean): string {
+    const scope = 'market_contract = $2 AND assets_contract = $1 AND settlement_symbol = $3';
+    const winners = `SELECT template_id AS id, sale_id, listing_count, listing_price,
+        final_price, listing_symbol, sale_assets, sale_collection, sale_symbol
+        FROM atomicmarket_template_listing_winners WHERE ${scope}`;
+    if (clean) return `(${winners}) winner ON winner.id = candidate.template_id`;
+    return `(
+        WITH pending AS MATERIALIZED (
+            SELECT DISTINCT sale_id FROM atomicmarket_template_listing_keys WHERE market_contract = $2
+        ), fresh AS MATERIALIZED (
+            SELECT live.* FROM pending p CROSS JOIN LATERAL (
+                SELECT * FROM atomicmarket_template_listings_live
+                WHERE ${scope} AND sale_id = p.sale_id OFFSET 0
+            ) live
+        ), changes AS MATERIALIZED (
+            SELECT template_id, sum(delta) AS delta FROM (
+                SELECT template_id, 1 AS delta FROM fresh
+                UNION ALL
+                SELECT old.template_id, -1 FROM pending p CROSS JOIN LATERAL (
+                    SELECT template_id FROM atomicmarket_template_listings
+                    WHERE ${scope} AND sale_id = p.sale_id OFFSET 0
+                ) old
+            ) membership GROUP BY template_id
+        ), best AS (
+            SELECT DISTINCT ON (template_id) * FROM (
+                SELECT * FROM fresh
+                UNION ALL
+                SELECT retained.* FROM changes c CROSS JOIN LATERAL (
+                    SELECT * FROM atomicmarket_template_listings
+                    WHERE ${scope} AND template_id = c.template_id
+                        AND sale_id NOT IN (SELECT sale_id FROM pending)
+                    ORDER BY price NULLS LAST, sale_id LIMIT 1
+                ) retained
+            ) contenders ORDER BY template_id, price NULLS LAST, sale_id
+        )
+        ${winners} AND template_id NOT IN (SELECT template_id FROM changes)
+        UNION ALL
+        SELECT b.template_id, b.sale_id, COALESCE(w.listing_count, 0) + c.delta,
+            b.listing_price, b.final_price, b.listing_symbol, b.sale_assets, b.sale_collection, b.sale_symbol
+        FROM best b JOIN changes c USING (template_id)
+        LEFT JOIN atomicmarket_template_listing_winners w
+            ON w.market_contract = $2 AND w.assets_contract = $1 AND w.settlement_symbol = $3
+            AND w.template_id = b.template_id
+    ) winner ON winner.id = candidate.template_id`;
+}
+
+// Select by indexed price first. The displayed price uses the current oracle,
+// and is null when a required sales_master join is missing.
+function rankTemplateFloors(eligible: QueryBuilder, options: TemplateListingOptions): QueryBuilder {
+    const floors = new QueryBuilder(`
+        SELECT master.* FROM (
+            SELECT selected.*, token.token_precision AS raw_token_precision,
+                CASE WHEN collection.contract IS NOT NULL AND token.token_symbol IS NOT NULL THEN
+                    calc_listing_price(selected.final_price, selected.listing_price, pair.invert_delphi_pair,
+                        delphi.median, delphi.quote_precision, delphi.base_precision, delphi.median_precision)
+                END AS raw_price
+            FROM (${eligible.buildString()}) selected
+            LEFT JOIN atomicassets_collections collection ON collection.contract = selected.sale_assets
+                AND collection.collection_name = selected.sale_collection
+            LEFT JOIN atomicmarket_tokens token ON token.market_contract = $2 AND token.token_symbol = selected.sale_symbol
+            LEFT JOIN atomicmarket_symbol_pairs pair ON pair.market_contract = $2
+                AND pair.listing_symbol = selected.listing_symbol AND pair.settlement_symbol = selected.sale_symbol
+            LEFT JOIN delphioracle_pairs delphi ON delphi.contract = pair.delphi_contract
+                AND delphi.delphi_pair_name = pair.delphi_pair_name
+        ) master
+    `, eligible.buildValues());
+    filterPrice(floors, options.min, options.max);
+    floors.append(`ORDER BY master.raw_price ${options.order} NULLS LAST, master.template_id ASC`);
+    return floors.paginate(options.page, options.limit);
 }
 
 // Read eligibility and price in one snapshot. A sale may close between two pool queries.
@@ -363,10 +446,12 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
     // The sales filter stores a distinct t<id> token per template, including in bundles.
     // For global listing sorts, scan live listings once instead of probing every template.
     // Test the two states directly: the planner cannot estimate the sale state function.
-    const bulkColumns = countOnly ? 'token, count(*) AS listing_count'
-        : 'DISTINCT ON (token) token, sale_id, count(*) OVER (PARTITION BY token) AS listing_count';
-    const winners = options.bulk ? `(
-        SELECT ${bulkColumns}
+    // PostgreSQL compares arrays lexicographically with null elements last.
+    // Pick the same (indexed price, sale ID) as the lateral probe while counting in one pass.
+    const bulkColumns = countOnly ? '' : ', (min(ARRAY[price, sale_id]))[2] AS sale_id';
+    const bulkPrice = options.compact && sort === 'price';
+    const winners = options.compact ? compactTemplateWinners(options.compact === 'clean') : options.bulk ? `(
+        SELECT substring(token from 2)::bigint AS id, count(*) AS listing_count${bulkColumns}
         FROM (
             SELECT listing.sale_id, listing.price, unnest(listing.filter) AS token
             FROM atomicmarket_sales_filters listing
@@ -375,8 +460,8 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
             WHERE ${listingFilter} AND sale.state = 1 AND offer.state = 0
         ) expanded
         WHERE token LIKE 't%'
-        ${countOnly ? 'GROUP BY token' : 'ORDER BY token, price ASC NULLS LAST, sale_id'}
-    ) winner ON substring(winner.token from 2)::bigint = candidate.template_id` : `LATERAL (
+        GROUP BY 1
+    ) winner ON winner.id = candidate.template_id` : `LATERAL (
         SELECT ${winnerColumns}
         FROM atomicmarket_sales_filters listing
         WHERE ${listingFilter}
@@ -388,6 +473,7 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
     ) winner ON true`;
     const eligible = new QueryBuilder(`
         SELECT candidate.*${countOnly ? '' : ', winner.sale_id'}${countColumn}
+            ${bulkPrice ? ', winner.listing_price, winner.final_price, winner.listing_symbol, winner.sale_assets, winner.sale_collection, winner.sale_symbol' : ''}
         FROM (${templates.buildString()}) candidate
         ${hideUnlisted ? 'JOIN' : 'LEFT JOIN'} ${winners}
     `, templates.buildValues());
@@ -403,22 +489,21 @@ function withTemplateListings(templates: QueryBuilder, templateOrder: string, op
     const summary = `CASE WHEN master.raw_price IS NULL THEN NULL ELSE
         master.price::jsonb || jsonb_build_object('amount', master.raw_price::text)
     END AS lowest_listing_price`;
+    const selected = bulkPrice ? rankTemplateFloors(eligible, options) : eligible;
+    if (bulkPrice && !includeListings) return selected;
     const priced = new QueryBuilder(`
-        SELECT selected.*${includeListings ? ', ' + summary : ''}
-        FROM (${eligible.buildString()}) selected
+        SELECT selected.*${sort === 'price' && !bulkPrice ? ', master.raw_price' : ''}${includeListings ? ', ' + summary : ''}
+        FROM (${selected.buildString()}) selected
         LEFT JOIN LATERAL (
             SELECT price, raw_price, raw_token_precision FROM atomicmarket_sales_master
             WHERE market_contract = $2 AND sale_id = selected.sale_id
             LIMIT 1
         ) master ON true
-    `, eligible.buildValues());
+    `, selected.buildValues());
+    if (bulkPrice) return priced.append(`ORDER BY selected.raw_price ${order} NULLS LAST, template_id ASC`);
     if (!needsPrice) return priced.append(ranking);
 
-    for (const [bound, operator] of [[min, '>='], [max, '<=']] as const) {
-        if (bound !== undefined) {
-            priced.addCondition(`master.raw_price ${operator} ${priced.addVariable(bound)}::numeric * power(10::numeric, master.raw_token_precision)`);
-        }
-    }
+    filterPrice(priced, min, max);
     priced.append(sort === 'price' ? `ORDER BY master.raw_price ${order} NULLS LAST, template_id ASC` : ranking);
     return priced.paginate(page, limit);
 }
@@ -495,11 +580,13 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
     const nameColumn = args.sort === 'name'
         ? ', (COALESCE(template.mutable_data, \'{}\') || COALESCE(template.immutable_data, \'{}\'))->>\'name\' AS template_name'
         : '';
+    const deferHistory = listingSort && args.min_sales === undefined && args.max_sales === undefined;
     const history = `
         SELECT template_id, SUM(price) AS volume, COUNT(*) AS sales
         FROM atomicmarket_stats_prices_master asp
         WHERE assets_contract = $1 AND market_contract = $2 AND symbol = $3
             AND template_id IS NOT NULL ${buildRangeCondition('asp.time', args.after, args.before)}
+        ${deferHistory ? 'AND asp.template_id = page.template_id' : ''}
         GROUP BY template_id`;
     const query = new QueryBuilder('', [ctx.coreArgs.atomicassets_account, ctx.coreArgs.atomicmarket_account, args.symbol]);
     query.addCondition('template.contract = $1');
@@ -509,7 +596,9 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
         query.isNull('template.deleted_at_block');
     }
 
-    const {whitelistSize} = await buildGreylistFilter(params, query, { collectionName: '"template".collection_name' });
+    const {whitelistSize} = await buildGreylistFilter(params, query, {
+        collectionName: '"template".collection_name', useCollectionArray: listingSort
+    });
     await buildBoundaryFilter(params, query, '"template".template_id', 'int', null);
     buildDataConditions(params, query, {templateTable: '"template"'});
 
@@ -530,14 +619,27 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
 
     const sortColumn = args.sort === 'name' ? 'template_name' : args.sort;
     const order = listingSort ? '' : `ORDER BY ${sortColumn} ${args.order} NULLS LAST, template_id ASC`;
-    const broad = !args.collection_name.length && !args.schema_name.length && !args.template_id.length
+    const wholeCollections = !args.schema_name.length && !args.template_id.length
         && !params.ids && !params.search && !params.match && !params.lower_bound && !params.upper_bound
         && (whitelistSize === undefined || whitelistSize > 10)
         && !Object.keys(params).some(key => /^(template_)?data[.:]/.test(key));
-    const fetchPage = async (prefix?: number) => {
+    const broad = wholeCollections && !args.collection_name.length;
+    // Whole collections can probe the same winners by template ID. Keep the
+    // existing scoped live plan during backfill and for narrower searches.
+    const ready = `(value::jsonb->>'ready')::boolean AND
+        NOT EXISTS (SELECT FROM atomicmarket_template_listing_updates WHERE id = 0)`;
+    const probe = async () => (await ctx.db.query(`
+        SELECT ${ready} AS ready, xmin::text AS generation,
+            EXISTS (SELECT FROM atomicmarket_template_listing_updates) AS pending
+        FROM dbinfo WHERE name = 'atomicmarket_template_listings'
+    `)).rows[0];
+    let progress = wholeCollections && listingSort ? await probe() : undefined;
+    const fetchPage = async (prefix?: number, clean = false) => {
         const ranked = prefix ? `${history} HAVING ${args.sort === 'volume' ? 'SUM(price)' : 'COUNT(*)'} > 0
             ORDER BY ${sortColumn} DESC, template_id ASC LIMIT ${prefix}` : history;
-        const templates = new QueryBuilder(`
+        const templates = new QueryBuilder(deferHistory ? `
+            SELECT template.template_id FROM atomicassets_templates template ${query.buildString()}
+        ` : `
             SELECT template.template_id, COALESCE(stats.volume, 0) AS volume,
                 COALESCE(stats.sales, 0) AS sales${nameColumn}
             FROM atomicassets_templates template
@@ -545,16 +647,34 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
             ${query.buildString()}
         `, [...query.buildValues()]);
         // When listing eligibility drives a broad search, join winners before sorting.
-        const bulk = broad && !prefix && (listingSort || hasPriceBounds || hasCountBounds || args.hide_unlisted_templates);
+        const bulk = progress?.ready || (broad && !prefix
+            && (listingSort || hasPriceBounds || hasCountBounds || args.hide_unlisted_templates));
         if (!bulk || !needsListings) templates.append(order);
         const page = needsListings
             ? withTemplateListings(templates, order, {
-                bulk,
+                bulk, compact: bulk && progress?.ready ? (clean ? 'clean' : 'pending') : false,
                 includeListings: args.include_listings, hideUnlisted: args.hide_unlisted_templates || hasPriceBounds || args.min_listing_count > 0,
                 minCount: args.min_listing_count, maxCount: args.max_listing_count,
                 min, max, sort: args.sort, order: args.order, page: args.page, limit: args.limit
             })
             : templates.paginate(args.page, args.limit);
+        // A reset or overflow can invalidate either compact plan after the probe.
+        if (progress?.ready) {
+            page.addCondition(`EXISTS (SELECT FROM dbinfo WHERE name = 'atomicmarket_template_listings' AND ${ready})`);
+        }
+        if (clean) {
+            page.addCondition('NOT EXISTS (SELECT FROM atomicmarket_template_listing_updates)');
+        }
+        // Listing ranks without sales bounds need history only for the requested page.
+        // Keep the indexed (template_id, time) probes in the listing snapshot.
+        if (deferHistory) {
+            return ctx.db.query(`
+                SELECT page.*, COALESCE(stats.volume, 0) AS volume, COALESCE(stats.sales, 0) AS sales
+                FROM (${page.buildString()}) page
+                LEFT JOIN LATERAL (${history}) stats ON true
+                ORDER BY page.${args.sort === 'price' ? 'raw_price' : 'listing_count'} ${args.order} NULLS LAST, page.template_id ASC
+            `, page.buildValues());
+        }
         return ctx.db.query(page.buildString(), page.buildValues());
     };
 
@@ -564,7 +684,20 @@ export async function getTemplateStatsAction(params: RequestValues, ctx: AtomicM
     const recentLeaders = args.after && args.max_sales !== 0 && args.order === 'desc' && ['sales', 'volume'].includes(args.sort)
         && end <= 250 && broad;
     let templateQuery = recentLeaders ? await fetchPage(end * 4) : undefined;
-    if (!templateQuery || templateQuery.rows.length < args.limit) templateQuery = await fetchPage();
+    if (progress?.ready) {
+        templateQuery = await fetchPage(undefined, !progress.pending);
+        if (!templateQuery.rows.length && !progress.pending) templateQuery = await fetchPage();
+        // A rebuild can finish between the ranking snapshot and this recheck.
+        if (!templateQuery.rows.length) {
+            const current = await probe();
+            if (!current?.ready || current.generation !== progress.generation) {
+                progress = undefined;
+                templateQuery = await fetchPage();
+            }
+        }
+    } else if (!templateQuery || templateQuery.rows.length < args.limit) {
+        templateQuery = await fetchPage();
+    }
 
     const templateLookup: { [key: string]: any } = {};
     const result = await ctx.db.query(

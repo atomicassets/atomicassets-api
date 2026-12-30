@@ -306,6 +306,23 @@ export async function drainAtomicmarketSalesFilters(
     return total;
 }
 
+// Keep the projection off the block writer. The SQL function owns the
+// backfill cursor and serializes batches across all filler instances.
+export async function drainAtomicmarketTemplateListings(
+    pool: DrainPool, shouldYield: () => boolean, budgetMs = 2000,
+): Promise<number> {
+    const deadline = Date.now() + budgetMs;
+    let total = 0;
+    do {
+        const rows = await runWithWorkMem(pool,
+            'SELECT update_atomicmarket_template_listings($1) AS consumed', 32, 30, [1000]);
+        const consumed = Number(rows[0].consumed);
+        if (!consumed) break;
+        total += consumed;
+    } while (Date.now() < deadline && !shouldYield());
+    return total;
+}
+
 // Cheap EXISTS probe gating the template-prices drain (2.0.6). Due-ness is
 // measured against the READER'S BLOCK TIME, exactly as the claim inside
 // update_atomicmarket_template_prices() measures it, and never against wall
@@ -1162,6 +1179,17 @@ export default class AtomicMarketHandler extends ContractHandler {
                     // backlog waits instead of the reader
                     () => this.filler.shouldDeferDrain(),
                 ),
+            ));
+
+        this.filler.jobs.add('update_atomicmarket_template_listings', 2, JobQueuePriority.MEDIUM, () =>
+            runGatedDrain(
+                this.filler,
+                async () => (await longRunningPool.query(`
+                    SELECT NOT (value::jsonb->>'ready')::boolean
+                        OR EXISTS (SELECT FROM atomicmarket_template_listing_updates) AS has_work
+                    FROM dbinfo WHERE name = 'atomicmarket_template_listings'
+                `)).rows[0].has_work,
+                () => drainAtomicmarketTemplateListings(longRunningPool, () => this.filler.shouldDeferDrain()),
             ));
 
         // reconcile_atomicmarket_listings disabled 2026-04-15. This job called
