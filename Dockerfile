@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1.7
-ARG NODE_VERSION=22
+ARG NODE_VERSION=26
 
 FROM node:${NODE_VERSION}-bookworm-slim AS base
 ENV PNPM_HOME=/pnpm
 ENV PATH=/pnpm:$PATH
-RUN corepack enable
+RUN --mount=type=bind,source=package.json,target=/package.json \
+    npm install --global "$(node -p 'require("/package.json").packageManager')"
 
 # Stage 1: install full deps + build
 FROM base AS builder

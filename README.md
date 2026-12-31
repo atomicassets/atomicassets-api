@@ -136,8 +136,8 @@ production against:
 
 You will need:
 
-- Node.js 22 (see [`.nvmrc`](./.nvmrc))
-- pnpm 10+ (`corepack enable` is enough)
+- Node.js 26 (see [`.nvmrc`](./.nvmrc))
+- The pnpm version pinned in [`package.json`](./package.json)
 - PostgreSQL 14+
 - Redis or Valkey 7+
 - A SHIP endpoint for the chain you want to index
@@ -147,7 +147,9 @@ You will need:
 ```sh
 git clone https://github.com/atomicassets/atomicassets-api.git
 cd atomicassets-api
-pnpm install
+npm install --prefix "$HOME/.local/share/atomicassets-api" --no-save "$(node -p 'require("./package.json").packageManager')"
+export PATH="$HOME/.local/share/atomicassets-api/node_modules/.bin:$PATH"
+pnpm install --frozen-lockfile
 pnpm build          # compile TypeScript to ./build (required before the start scripts)
 ```
 
@@ -184,8 +186,16 @@ directory; otherwise the binaries look in the image's `/home/node/app/config`.
 ```sh
 export CONFIG_DIR="$PWD/config"
 pnpm db:schema:init
-pnpm start:filler   # in one terminal: indexes blocks from SHIP into Postgres
-pnpm start:server   # in another: serves the REST + WebSocket API
+pnpm start:filler
+```
+
+Open a second terminal in the repository root. Set both environment
+variables in that shell before starting the server.
+
+```sh
+export PATH="$HOME/.local/share/atomicassets-api/node_modules/.bin:$PATH"
+export CONFIG_DIR="$PWD/config"
+pnpm start:server
 ```
 
 The API will be available on port 9000 by default with Swagger UI at

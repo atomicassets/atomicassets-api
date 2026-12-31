@@ -6,13 +6,16 @@ from the review process.
 
 ## Development setup
 
-You need Node.js 22 (see `.nvmrc`) and pnpm 10+ (`corepack enable` is
-enough on a recent Node install).
+Use Node.js 26 (see `.nvmrc`) and the pnpm version pinned in `package.json`.
+Node.js 26 omits Corepack. These commands install pnpm for your user and
+add it to the current shell's search path.
 
 ```sh
 git clone https://github.com/atomicassets/atomicassets-api.git
 cd atomicassets-api
-pnpm install
+npm install --prefix "$HOME/.local/share/atomicassets-api" --no-save "$(node -p 'require("./package.json").packageManager')"
+export PATH="$HOME/.local/share/atomicassets-api/node_modules/.bin:$PATH"
+pnpm install --frozen-lockfile
 ```
 
 Run the standard checks:

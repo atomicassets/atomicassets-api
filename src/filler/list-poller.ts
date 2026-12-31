@@ -1,5 +1,6 @@
 import { IListPollConfig } from '../types/config';
 import PostgresConnection from '../connections/postgres';
+import { fetchHttp1 } from '../utils/fetch-http1';
 import logger from '../utils/logger';
 import {memoize} from 'micro-memoize';
 
@@ -26,7 +27,7 @@ export default class ListPoller {
 
     private async poll(): Promise<void> {
         try {
-            const response = await fetch(this.config.url, {
+            const response = await fetchHttp1(this.config.url, {
                 headers: {
                     'X-API-Key': this.config.api_key,
                 },
