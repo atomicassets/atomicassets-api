@@ -20,10 +20,10 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
-      - name: Enable corepack
-        run: corepack enable
+      - name: Install the pinned pnpm version
+        run: npm install --global "$(node -p 'require("./package.json").packageManager')"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -103,10 +103,10 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
-      - name: Enable corepack
-        run: corepack enable
+      - name: Install the pinned pnpm version
+        run: npm install --global "$(node -p 'require("./package.json").packageManager')"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

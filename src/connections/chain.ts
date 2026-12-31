@@ -1,6 +1,7 @@
 import { objectifyNumericFloats } from '@atomichub/antelope-ship-utils';
 import { ABI, APIClient, FetchProvider, Serializer } from '@wharfkit/antelope';
 
+import { fetchHttp1 } from '../utils/fetch-http1';
 import { retryTransient } from '../utils/retry';
 
 class RpcAdapter {
@@ -30,7 +31,7 @@ export default class ChainApi {
     readonly rpc: RpcAdapter;
 
     constructor(readonly endpoint: string, readonly name: string, readonly chainId: string) {
-        this.client = new APIClient(new FetchProvider(endpoint, { fetch }));
+        this.client = new APIClient(new FetchProvider(endpoint, { fetch: fetchHttp1 }));
         this.rpc = new RpcAdapter(this.client);
     }
 
@@ -40,7 +41,7 @@ export default class ChainApi {
         // fetch AND the json() are inside the retried unit.
         return await retryTransient(
             async () => {
-                const request = await fetch(this.endpoint + path, {
+                const request = await fetchHttp1(this.endpoint + path, {
                     method: 'POST',
                     headers: {
                         'Accept': 'application/json',
